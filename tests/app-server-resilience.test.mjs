@@ -119,3 +119,24 @@ test("a broker started under another PATH or CODEX_HOME is not reused", async ()
   delete process.env.CODEX_HOME;
   delete process.env.CODEX_COMPANION_BROKER_IDLE_MS;
 });
+
+test("a task whose app-server dies after the turn started fails fast instead of hanging", async () => {
+  const { workspace, binDir, env } = setup("crash-mid-turn");
+  const { initGitRepo, run } = await import("./helpers.mjs");
+  initGitRepo(workspace);
+  fs.writeFileSync(path.join(workspace, "README.md"), "hello\n");
+  run("git", ["add", "README.md"], { cwd: workspace });
+  run("git", ["commit", "-m", "init"], { cwd: workspace });
+  void binDir;
+
+  const SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "plugins", "codex", "scripts", "codex-companion.mjs");
+  const started = Date.now();
+  const result = run("node", [SCRIPT, "task", "do something"], { cwd: workspace, env, timeout: 20000 });
+  assert.ok(Date.now() - started < 20000, "the task returned instead of hanging");
+  assert.notEqual(result.status, 0, "a crashed turn is reported as a failure");
+
+  const followUp = run("node", [SCRIPT, "status", "--json"], { cwd: workspace, env });
+  assert.equal(followUp.status, 0, followUp.stderr);
+  const payload = JSON.parse(followUp.stdout);
+  assert.deepEqual(payload.running ?? [], [], "no job is left running");
+});

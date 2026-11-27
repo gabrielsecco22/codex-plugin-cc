@@ -603,7 +603,17 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
       completeTurn(state, response.turn);
     }
 
-    return await state.completion;
+    // Nothing else settles `completion` if the app-server (or the broker in
+    // front of it) goes away after the turn started, so a lost connection has
+    // to end the wait itself.
+    const connectionLost = client.exitPromise.then(() => {
+      throw (
+        client.exitError ??
+        new Error("codex app-server connection closed before the turn completed.")
+      );
+    });
+    connectionLost.catch(() => {});
+    return await Promise.race([state.completion, connectionLost]);
   } finally {
     clearCompletionTimer(state);
     client.setNotificationHandler(previousHandler ?? null);
