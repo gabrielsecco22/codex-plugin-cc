@@ -17,7 +17,35 @@ function shorten(text, limit = 200) {
   return normalized.length <= limit ? normalized : `${normalized.slice(0, limit - 3)}...`;
 }
 
+// On Windows the CLI is launched through a shell, so anything it could
+// interpret must never reach the argument list. The prompt is the one free-form
+// value and travels on stdin.
+const SAFE_TOKEN = /^[A-Za-z0-9._:@+\/-]+$/;
+const SHELL_METACHARACTERS = /[&|<>^%"'`$;()!\r\n*?[\]{}~]/;
+
+function assertSafeToken(value, label) {
+  if (typeof value !== "string" || !SAFE_TOKEN.test(value)) {
+    throw new Error(`Refusing to pass an invalid ${label} to codex exec: ${JSON.stringify(value)}.`);
+  }
+}
+
+function assertSafePath(value, label) {
+  if (typeof value !== "string" || value.trim() === "" || SHELL_METACHARACTERS.test(value)) {
+    throw new Error(`Refusing to pass an invalid ${label} to codex exec: ${JSON.stringify(value)}.`);
+  }
+}
+
 function buildExecArgs(cwd, options) {
+  assertSafePath(cwd, "working directory");
+  if (options.model) {
+    assertSafeToken(options.model, "model");
+  }
+  if (options.effort) {
+    assertSafeToken(options.effort, "reasoning effort");
+  }
+  if (options.resumeThreadId) {
+    assertSafeToken(options.resumeThreadId, "thread id");
+  }
   const sandbox = options.sandbox ?? "read-only";
   // `exec resume` has no --sandbox or --cd, but -c reaches both commands, so the
   // sandbox is set the same way for a fresh run and a resumed one.

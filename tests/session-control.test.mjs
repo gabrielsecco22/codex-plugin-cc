@@ -22,6 +22,7 @@ function fixture(behavior) {
   const statePath = path.join(binDir, "fake-codex-state.json");
   return {
     repo,
+    env,
     cc: (...args) => run("node", [SCRIPT, ...args], { cwd: repo, env }),
     fakeState: () => (fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {}),
     stop: () =>
@@ -121,5 +122,35 @@ test("a steer message that starts like a job id is still a message", async () =>
   assert.equal(f.fakeState().lastSteer.expectedTurnId, job.turnId);
 
   f.cc("cancel", jobId);
+  f.stop();
+});
+
+test("cancel still cleans terminals when the interrupted turn is still streaming", async () => {
+  const f = fixture("interrupt-keeps-stream");
+  const jobId = JSON.parse(f.cc("task", "--background", "--json", "run the long build").stdout).jobId;
+  const job = await waitFor(() => runningJob(f, jobId));
+
+  const cancelled = JSON.parse(f.cc("cancel", jobId, "--json").stdout);
+  assert.equal(cancelled.turnInterrupted, true);
+  assert.equal(cancelled.terminalsCleaned, true, "the broker let the cleanup through the active stream");
+  assert.deepEqual(f.fakeState().lastTerminalsClean, { threadId: job.threadId });
+  f.stop();
+});
+
+test("a cancel that could not clean the terminals says the command may still be running", async () => {
+  const f = fixture("interruptible-slow-task");
+  // The broker and the job start without the experimental API, so cleanup is refused.
+  const env = { ...f.env, CODEX_COMPANION_EXPERIMENTAL_API: "0" };
+  const cc = (...args) => run("node", [SCRIPT, ...args], { cwd: f.repo, env });
+  const jobId = JSON.parse(cc("task", "--background", "--json", "run the long build").stdout).jobId;
+  await waitFor(() => {
+    const job = JSON.parse(cc("status", jobId, "--json").stdout).job;
+    return job.status === "running" && job.turnId ? job : null;
+  });
+
+  const cancelled = cc("cancel", jobId);
+  assert.equal(cancelled.status, 0, cancelled.stderr);
+  assert.match(cancelled.stdout, /may still be running/i);
+  assert.equal(JSON.parse(cc("status", jobId, "--json").stdout).job.status, "cancelled");
   f.stop();
 });

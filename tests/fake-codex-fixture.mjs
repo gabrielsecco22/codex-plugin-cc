@@ -534,7 +534,7 @@ rl.on("line", (line) => {
 	        };
 	        saveState(state);
 	        send({ id: message.id, result: { turn: buildTurn(turnId) } });
-        if (BEHAVIOR === "needs-approval" || BEHAVIOR === "needs-approval-narrow" || BEHAVIOR === "needs-file-approval") {
+        if (BEHAVIOR === "needs-approval" || BEHAVIOR === "needs-approval-narrow" || BEHAVIOR === "needs-approval-affirmative" || BEHAVIOR === "needs-file-approval") {
           send({ method: "turn/started", params: { threadId: thread.id, turn: buildTurn(turnId) } });
           pendingApproval = { id: "srv-approval-1", threadId: thread.id, turnId };
           const fileChange = BEHAVIOR === "needs-file-approval";
@@ -543,7 +543,7 @@ rl.on("line", (line) => {
             method: fileChange ? "item/fileChange/requestApproval" : "item/commandExecution/requestApproval",
             params: fileChange
               ? { threadId: thread.id, turnId, itemId: "item-1", reason: "write the config file", grantRoot: "/tmp/project", startedAtMs: 1 }
-              : { threadId: thread.id, turnId, itemId: "item-1", command: "touch created.txt", cwd: thread.cwd, reason: "create a file", availableDecisions: BEHAVIOR === "needs-approval-narrow" ? ["accept", "cancel"] : ["accept", "acceptForSession", "decline", "cancel"], startedAtMs: 1 }
+              : { threadId: thread.id, turnId, itemId: "item-1", command: "touch created.txt", cwd: thread.cwd, reason: "create a file", availableDecisions: BEHAVIOR === "needs-approval-narrow" ? ["accept", "cancel"] : BEHAVIOR === "needs-approval-affirmative" ? ["accept", "acceptForSession"] : ["accept", "acceptForSession", "decline", "cancel"], startedAtMs: 1 }
           });
           break;
         }
@@ -713,7 +713,7 @@ rl.on("line", (line) => {
           }
         ];
 
-	        if (BEHAVIOR === "interruptible-slow-task") {
+	        if (BEHAVIOR === "interruptible-slow-task" || BEHAVIOR === "interrupt-keeps-stream") {
 	          send({ method: "turn/started", params: { threadId: thread.id, turn: buildTurn(turnId) } });
 	          const timer = setTimeout(() => {
 	            if (!interruptibleTurns.has(turnId)) {
@@ -773,6 +773,11 @@ rl.on("line", (line) => {
 	        };
 	        saveState(state);
 	        const pending = interruptibleTurns.get(message.params.turnId);
+	        if (pending && BEHAVIOR === "interrupt-keeps-stream") {
+	          // The turn is still streaming when the interrupt is acknowledged.
+	          send({ id: message.id, result: {} });
+	          break;
+	        }
 	        if (pending) {
 	          clearTimeout(pending.timer);
 	          interruptibleTurns.delete(message.params.turnId);

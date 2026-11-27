@@ -105,3 +105,19 @@ test("setup reports which runtime is in use and what it cannot do", () => {
   assert.match(text, /runtime: exec fallback/i);
   assert.match(text, /unavailable: .*review/);
 });
+
+test("exec arguments that a shell would interpret are refused, not passed on", async () => {
+  const { runExecTurn } = await import("../plugins/codex/scripts/lib/codex-exec.mjs");
+  const cwd = makeTempDir();
+  for (const options of [
+    { model: "gpt-5; touch pwned" },
+    { model: "$(touch pwned)" },
+    { model: "a b" },
+    { effort: "high; echo x" },
+    { resumeThreadId: "abc && del *" }
+  ]) {
+    await assert.rejects(runExecTurn(cwd, { prompt: "hi", ...options }), /Refusing|invalid/i, JSON.stringify(options));
+  }
+  assert.ok(!fs.existsSync(path.join(cwd, "pwned")));
+  await assert.rejects(runExecTurn(path.join(makeTempDir(), "dir&calc"), { prompt: "hi" }), /Refusing|invalid/i);
+});

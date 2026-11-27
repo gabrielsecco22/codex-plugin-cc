@@ -488,13 +488,20 @@ export function renderStoredJobResult(job, storedJob) {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-export function renderCancelReport(job) {
+export function renderCancelReport(job, outcome = {}) {
   const lines = [
     "# Codex Cancel",
     "",
     `Cancelled ${job.id}.`,
     ""
   ];
+
+  if (outcome.turnInterruptAttempted && !outcome.terminalsCleaned) {
+    lines.push(
+      "Warning: Codex could not stop the commands this job started, so one may still be running. Check `ps` for it before assuming the machine is idle.",
+      ""
+    );
+  }
 
   if (job.title) {
     lines.push(`- Title: ${job.title}`);

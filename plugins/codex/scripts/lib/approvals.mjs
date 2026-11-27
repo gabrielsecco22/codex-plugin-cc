@@ -91,14 +91,23 @@ export function listPendingApprovals(workspaceRoot, jobId) {
     .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)));
 }
 
-/** The "no" answer the protocol will take for this request. */
+const NEGATIVE_DECISIONS = ["decline", "cancel"];
+
+/**
+ * The "no" answer the protocol will take for this request, or null when Codex
+ * offered only affirmative choices. A denial is never mapped onto one of those:
+ * answering "accept" to a "deny" would authorise exactly what was refused.
+ */
 export function denyDecisionFor(request) {
   const available = request?.availableDecisions;
-  if (Array.isArray(available) && available.length > 0 && !available.includes("decline")) {
-    return available.includes("cancel") ? "cancel" : available[0];
+  if (!Array.isArray(available) || available.length === 0) {
+    return "decline";
   }
-  return "decline";
+  return NEGATIVE_DECISIONS.find((decision) => available.includes(decision)) ?? null;
 }
+
+export const NO_WAY_TO_DECLINE =
+  "Codex offered no way to decline this request (only affirmative choices), so it cannot be denied here. Cancel the job with /codex:cancel instead.";
 
 export function submitApprovalDecision(workspaceRoot, jobId, request, decision) {
   const available = request.availableDecisions;
@@ -106,6 +115,9 @@ export function submitApprovalDecision(workspaceRoot, jobId, request, decision) 
     throw new Error(`Codex did not offer "${decision}" for this request. Offered: ${available.join(", ")}.`);
   }
   const effective = decision === "decline" ? denyDecisionFor(request) : decision;
+  if (effective === null) {
+    throw new Error(NO_WAY_TO_DECLINE);
+  }
   writePrivateFile(
     approvalFile(workspaceRoot, jobId, request.requestId, "decision"),
     `${JSON.stringify({ decision: effective, decidedAt: new Date().toISOString() }, null, 2)}\n`
