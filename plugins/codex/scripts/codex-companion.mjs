@@ -79,7 +79,7 @@ function printUsage() {
       "  node scripts/codex-companion.mjs setup [--enable-review-gate|--disable-review-gate] [--json]",
       "  node scripts/codex-companion.mjs review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>]",
       "  node scripts/codex-companion.mjs adversarial-review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [focus text]",
-      "  node scripts/codex-companion.mjs task [--background] [--write] [--resume-last|--resume|--fresh] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh>] [prompt]",
+      "  node scripts/codex-companion.mjs task [--background] [--write|--sandbox <read-only|workspace-write|danger-full-access>] [--approval <never|on-request|on-failure>] [--resume-last|--resume|--fresh] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh>] [prompt]",
       "  node scripts/codex-companion.mjs transfer [--source <claude-jsonl>] [--json]",
       "  node scripts/codex-companion.mjs status [job-id] [--all] [--json]",
       "  node scripts/codex-companion.mjs result [job-id] [--json]",
@@ -125,6 +125,45 @@ function normalizeReasoningEffort(effort) {
     );
   }
   return normalized;
+}
+
+const VALID_SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"];
+const VALID_APPROVAL_POLICIES = ["never", "on-request", "on-failure"];
+
+/**
+ * Resolves --sandbox and the older --write flag into one sandbox mode.
+ * Without either, a task can read but not change anything.
+ */
+function normalizeSandbox(sandbox, write) {
+  const requested = sandbox == null ? null : String(sandbox).trim().toLowerCase();
+  if (requested && !VALID_SANDBOX_MODES.includes(requested)) {
+    throw new Error(`Unsupported sandbox "${sandbox}". Use one of: ${VALID_SANDBOX_MODES.join(", ")}.`);
+  }
+  if (requested && write && requested !== "workspace-write") {
+    throw new Error(`--write means --sandbox workspace-write, so it conflicts with --sandbox ${requested}.`);
+  }
+  return requested ?? (write ? "workspace-write" : "read-only");
+}
+
+function normalizeApprovalPolicy(approval, { background }) {
+  if (approval == null) {
+    return "never";
+  }
+  const requested = String(approval).trim().toLowerCase();
+  if (requested === "untrusted") {
+    throw new Error(
+      `--approval untrusted is no longer supported by the Codex app-server. Use one of: ${VALID_APPROVAL_POLICIES.join(", ")}.`
+    );
+  }
+  if (!VALID_APPROVAL_POLICIES.includes(requested)) {
+    throw new Error(`Unsupported approval policy "${approval}". Use one of: ${VALID_APPROVAL_POLICIES.join(", ")}.`);
+  }
+  if (requested !== "never" && !background) {
+    throw new Error(
+      "--approval other than never needs --background: the job waits for /codex:approve or /codex:deny, and a foreground run would block with nobody to answer."
+    );
+  }
+  return requested;
 }
 
 function normalizeArgv(argv) {
@@ -488,7 +527,8 @@ async function executeTaskRun(request) {
     defaultPrompt: resumeThreadId ? DEFAULT_CONTINUE_PROMPT : "",
     model: request.model,
     effort: request.effort,
-    sandbox: request.write ? "workspace-write" : "read-only",
+    sandbox: request.sandbox ?? (request.write ? "workspace-write" : "read-only"),
+    approvalPolicy: request.approvalPolicy ?? "never",
     onProgress: request.onProgress,
     persistThread: true,
     threadName: resumeThreadId ? null : buildPersistentTaskThreadName(request.prompt || DEFAULT_CONTINUE_PROMPT)
@@ -601,13 +641,15 @@ function buildTaskJob(workspaceRoot, taskMetadata, write) {
   });
 }
 
-function buildTaskRequest({ cwd, model, effort, prompt, write, resumeLast, jobId }) {
+function buildTaskRequest({ cwd, model, effort, prompt, write, sandbox, approvalPolicy, resumeLast, jobId }) {
   return {
     cwd,
     model,
     effort,
     prompt,
     write,
+    sandbox,
+    approvalPolicy,
     resumeLast,
     jobId
   };
@@ -761,7 +803,7 @@ async function handleReview(argv) {
 
 async function handleTask(argv) {
   const { options, positionals } = parseCommandInput(argv, {
-    valueOptions: ["model", "effort", "cwd", "prompt-file"],
+    valueOptions: ["model", "effort", "cwd", "prompt-file", "sandbox", "approval"],
     booleanOptions: ["json", "write", "resume-last", "resume", "fresh", "background"],
     aliasMap: {
       m: "model"
@@ -779,7 +821,9 @@ async function handleTask(argv) {
   if (resumeLast && fresh) {
     throw new Error("Choose either --resume/--resume-last or --fresh.");
   }
-  const write = Boolean(options.write);
+  const sandbox = normalizeSandbox(options.sandbox, Boolean(options.write));
+  const approvalPolicy = normalizeApprovalPolicy(options.approval, { background: Boolean(options.background) });
+  const write = sandbox !== "read-only";
   const taskMetadata = buildTaskRunMetadata({
     prompt,
     resumeLast
@@ -796,6 +840,8 @@ async function handleTask(argv) {
       effort,
       prompt,
       write,
+      sandbox,
+      approvalPolicy,
       resumeLast,
       jobId: job.id
     });
@@ -814,6 +860,8 @@ async function handleTask(argv) {
         effort,
         prompt,
         write,
+        sandbox,
+        approvalPolicy,
         resumeLast,
         jobId: job.id,
         onProgress: progress

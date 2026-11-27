@@ -1126,6 +1126,7 @@ export async function runAppServerTurn(cwd, options = {}) {
       const response = await resumeThread(client, options.resumeThreadId, cwd, {
         model: options.model,
         sandbox: options.sandbox,
+        approvalPolicy: options.approvalPolicy,
         ephemeral: false
       });
       threadId = response.thread.id;
@@ -1134,6 +1135,7 @@ export async function runAppServerTurn(cwd, options = {}) {
       const response = await startThread(client, cwd, {
         model: options.model,
         sandbox: options.sandbox,
+        approvalPolicy: options.approvalPolicy,
         ephemeral: options.persistThread ? false : true,
         threadName: options.persistThread ? options.threadName : options.threadName ?? null
       });
@@ -1143,6 +1145,13 @@ export async function runAppServerTurn(cwd, options = {}) {
     emitProgress(options.onProgress, `Thread ready (${threadId}).`, "starting", {
       threadId
     });
+    if (options.sandbox === "danger-full-access") {
+      emitProgress(
+        options.onProgress,
+        "Running with danger-full-access: Codex can change files outside the workspace and use the network.",
+        "starting"
+      );
+    }
 
     const prompt = options.prompt?.trim() || options.defaultPrompt || "";
     if (!prompt) {
