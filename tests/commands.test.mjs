@@ -74,7 +74,10 @@ test("continue is not exposed as a user-facing command", () => {
   const commandFiles = fs.readdirSync(path.join(PLUGIN_ROOT, "commands")).sort();
   assert.deepEqual(commandFiles, [
     "adversarial-review.md",
+    "approvals.md",
+    "approve.md",
     "cancel.md",
+    "deny.md",
     "rescue.md",
     "result.md",
     "review.md",
@@ -222,4 +225,12 @@ test("setup command can offer Codex install and still points users to codex logi
   assert.match(readme, /offer to install Codex for you/i);
   assert.match(readme, /\/codex:setup --enable-review-gate/);
   assert.match(readme, /\/codex:setup --disable-review-gate/);
+});
+
+test("approve, deny and approvals run the companion without model invocation", () => {
+  for (const name of ["approve", "deny", "approvals"]) {
+    const source = read(`commands/${name}.md`);
+    assert.match(source, /disable-model-invocation: true/);
+    assert.match(source, new RegExp(`codex-companion\\.mjs" ${name} `));
+  }
 });

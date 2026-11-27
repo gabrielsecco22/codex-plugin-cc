@@ -1,5 +1,6 @@
 import fs from "node:fs";
 
+import { listPendingApprovals } from "./approvals.mjs";
 import { getSessionRuntimeStatus } from "./codex.mjs";
 import { getConfig, listJobs, readJobFile, resolveJobFile } from "./state.mjs";
 import { SESSION_ID_ENV } from "./tracked-jobs.mjs";
@@ -167,6 +168,8 @@ export function enrichJob(job, options = {}) {
       job.status === "queued" || job.status === "running" || job.status === "failed"
         ? readJobProgressPreview(job.logFile, maxProgressLines)
         : [],
+    pendingApprovals:
+      job.status === "queued" || job.status === "running" ? listPendingApprovals(job.workspaceRoot, job.id) : [],
     elapsed: formatElapsedDuration(job.startedAt ?? job.createdAt, job.completedAt ?? null),
     duration:
       job.status === "completed" || job.status === "failed" || job.status === "cancelled"

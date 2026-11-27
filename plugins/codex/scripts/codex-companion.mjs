@@ -22,6 +22,14 @@ import {
     runAppServerTurn
   } from "./lib/codex.mjs";
 import { resolveClaudeSessionPath } from "./lib/claude-session-transfer.mjs";
+import {
+  APPROVAL_METHODS,
+  DEFAULT_APPROVAL_TIMEOUT_MS,
+  listPendingApprovals,
+  recordApprovalRequest,
+  submitApprovalDecision,
+  waitForApprovalDecision
+} from "./lib/approvals.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
 import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
 import { binaryAvailable, terminateProcessTree } from "./lib/process.mjs";
@@ -30,6 +38,7 @@ import {
   generateJobId,
   getConfig,
   listJobs,
+  resolveJobLogFile,
   setConfig,
   upsertJob,
   writeJobFile
@@ -83,7 +92,10 @@ function printUsage() {
       "  node scripts/codex-companion.mjs transfer [--source <claude-jsonl>] [--json]",
       "  node scripts/codex-companion.mjs status [job-id] [--all] [--json]",
       "  node scripts/codex-companion.mjs result [job-id] [--json]",
-      "  node scripts/codex-companion.mjs cancel [job-id] [--json]"
+      "  node scripts/codex-companion.mjs cancel [job-id] [--json]",
+      "  node scripts/codex-companion.mjs approvals [job-id] [--json]",
+      "  node scripts/codex-companion.mjs approve [job-id] [--request <id>] [--session] [--json]",
+      "  node scripts/codex-companion.mjs deny [job-id] [--request <id>] [--json]"
     ].join("\n")
   );
 }
@@ -125,6 +137,37 @@ function normalizeReasoningEffort(effort) {
     );
   }
   return normalized;
+}
+
+/**
+ * Answers Codex's approval prompts for a background job by recording each one
+ * next to the job and waiting for /codex:approve or /codex:deny. A request
+ * nobody answers within the timeout is declined, so the job cannot hang.
+ */
+function createApprovalHandler({ workspaceRoot, jobId, onProgress }) {
+  const timeoutMs = Number(process.env.CODEX_COMPANION_APPROVAL_TIMEOUT_MS ?? DEFAULT_APPROVAL_TIMEOUT_MS);
+  return async (message) => {
+    if (!APPROVAL_METHODS.has(message.method) || !jobId) {
+      return undefined;
+    }
+    const request = recordApprovalRequest(workspaceRoot, jobId, message);
+    const logFile = resolveJobLogFile(workspaceRoot, jobId);
+    appendLogLine(logFile, `Awaiting approval for ${request.kind}: ${request.summary}`);
+    onProgress?.({ message: `Awaiting approval: ${request.summary}`, phase: "awaiting-approval" });
+    upsertJob(workspaceRoot, { id: jobId, phase: "awaiting-approval" });
+
+    const outcome = await waitForApprovalDecision(workspaceRoot, jobId, request, { timeoutMs });
+
+    const verdict = /^(accept|acceptForSession)$/.test(outcome.decision) ? "approved" : "denied";
+    appendLogLine(
+      logFile,
+      outcome.timedOut
+        ? `No answer within ${Math.round(timeoutMs / 1000)}s; declined ${request.kind}: ${request.summary}`
+        : `Request ${verdict} (${outcome.decision}): ${request.summary}`
+    );
+    upsertJob(workspaceRoot, { id: jobId, phase: "running" });
+    return { decision: outcome.decision };
+  };
 }
 
 const VALID_SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"];
@@ -529,6 +572,10 @@ async function executeTaskRun(request) {
     effort: request.effort,
     sandbox: request.sandbox ?? (request.write ? "workspace-write" : "read-only"),
     approvalPolicy: request.approvalPolicy ?? "never",
+    onServerRequest:
+      (request.approvalPolicy ?? "never") === "never"
+        ? undefined
+        : createApprovalHandler({ workspaceRoot, jobId: request.jobId, onProgress: request.onProgress }),
     onProgress: request.onProgress,
     persistThread: true,
     threadName: resumeThreadId ? null : buildPersistentTaskThreadName(request.prompt || DEFAULT_CONTINUE_PROMPT)
@@ -1070,6 +1117,80 @@ async function handleCancel(argv) {
   outputCommandResult(payload, renderCancelReport(nextJob), options.json);
 }
 
+function resolveApprovalJob(cwd, reference) {
+  if (reference) {
+    return resolveCancelableJob(cwd, reference, { env: process.env });
+  }
+  const workspaceRoot = resolveWorkspaceRoot(cwd);
+  const waiting = sortJobsNewestFirst(listJobs(workspaceRoot)).filter(
+    (job) => (job.status === "queued" || job.status === "running") && listPendingApprovals(workspaceRoot, job.id).length > 0
+  );
+  if (waiting.length === 0) {
+    throw new Error("No pending approval for any active Codex job.");
+  }
+  if (waiting.length > 1) {
+    throw new Error(`Several jobs are waiting for approval (${waiting.map((job) => job.id).join(", ")}). Pass a job id.`);
+  }
+  return { workspaceRoot, job: waiting[0] };
+}
+
+function handleApprovals(argv) {
+  const { options, positionals } = parseCommandInput(argv, { valueOptions: ["cwd"], booleanOptions: ["json"] });
+  const cwd = resolveCommandCwd(options);
+  const workspaceRoot = resolveWorkspaceRoot(cwd);
+  const jobs = positionals[0]
+    ? [resolveCancelableJob(cwd, positionals[0], { env: process.env }).job]
+    : listJobs(workspaceRoot).filter((job) => job.status === "queued" || job.status === "running");
+  const approvals = jobs.flatMap((job) =>
+    listPendingApprovals(workspaceRoot, job.id).map((request) => ({ jobId: job.id, ...request }))
+  );
+  const rendered =
+    approvals.length === 0
+      ? "No pending approvals.\n"
+      : `${approvals
+          .map((entry) => `- ${entry.jobId} #${entry.requestId} (${entry.kind}): ${entry.summary}`)
+          .join("\n")}\n\nAnswer with /codex:approve <job-id> or /codex:deny <job-id>.\n`;
+  outputCommandResult({ approvals }, rendered, options.json);
+}
+
+function answerApproval(argv, { approve }) {
+  const { options, positionals } = parseCommandInput(argv, {
+    valueOptions: ["cwd", "request"],
+    booleanOptions: ["json", "session"]
+  });
+  if (!approve && options.session) {
+    throw new Error("--session only applies to /codex:approve.");
+  }
+  const cwd = resolveCommandCwd(options);
+  const { workspaceRoot, job } = resolveApprovalJob(cwd, positionals[0] ?? "");
+  const pending = listPendingApprovals(workspaceRoot, job.id);
+  if (pending.length === 0) {
+    throw new Error(`No pending approval for ${job.id}.`);
+  }
+  let request;
+  if (options.request) {
+    request = pending.find((entry) => entry.requestId === String(options.request));
+    if (!request) {
+      throw new Error(`No pending request #${options.request} for ${job.id}.`);
+    }
+  } else if (pending.length === 1) {
+    request = pending[0];
+  } else {
+    throw new Error(
+      `${job.id} has ${pending.length} pending requests (${pending.map((entry) => `#${entry.requestId}`).join(", ")}). Pass --request <id>.`
+    );
+  }
+
+  const wanted = approve ? (options.session ? "acceptForSession" : "accept") : "decline";
+  const decision = submitApprovalDecision(workspaceRoot, job.id, request, wanted);
+  const payload = { jobId: job.id, requestId: request.requestId, kind: request.kind, summary: request.summary, decision };
+  outputCommandResult(
+    payload,
+    `${approve ? "Approved" : "Denied"} ${request.kind} request #${request.requestId} for ${job.id} (${decision}): ${request.summary}\n`,
+    options.json
+  );
+}
+
 async function main() {
   const [subcommand, ...argv] = process.argv.slice(2);
   if (!subcommand || subcommand === "help" || subcommand === "--help") {
@@ -1109,6 +1230,15 @@ async function main() {
       break;
     case "cancel":
       await handleCancel(argv);
+      break;
+    case "approvals":
+      handleApprovals(argv);
+      break;
+    case "approve":
+      answerApproval(argv, { approve: true });
+      break;
+    case "deny":
+      answerApproval(argv, { approve: false });
       break;
     default:
       throw new Error(`Unknown subcommand: ${subcommand}`);

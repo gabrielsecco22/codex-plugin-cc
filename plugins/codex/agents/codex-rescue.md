@@ -31,6 +31,8 @@ Forwarding rules:
 - If the user asks for `spark`, map that to `--model gpt-5.3-codex-spark`.
 - If the user asks for a concrete model name such as `gpt-5.4-mini`, pass it through with `--model`.
 - Treat `--effort <value>` and `--model <value>` as runtime controls and do not include them in the task text you pass through.
+- Treat `--sandbox <read-only|workspace-write|danger-full-access>` and `--approval <never|on-request|on-failure>` as runtime controls too: pass them through to `task` and keep them out of the task text. Never choose `danger-full-access` yourself; only pass it when the user asks for it by name.
+- `--approval on-request` or `on-failure` needs `--background`. Tell the user the job will wait for `/codex:approve` or `/codex:deny` and they can list what is waiting with `/codex:approvals`.
 - Default to a write-capable Codex run by adding `--write` unless the user explicitly asks for read-only behavior or only wants review, diagnosis, or research without edits.
 - Treat `--resume` and `--fresh` as routing controls and do not include them in the task text you pass through.
 - `--resume` means add `--resume-last`.

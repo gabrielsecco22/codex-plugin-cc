@@ -1158,6 +1158,10 @@ export async function runAppServerTurn(cwd, options = {}) {
       throw new Error("A prompt is required for this Codex run.");
     }
 
+    if (options.onServerRequest) {
+      client.setServerRequestHandler(options.onServerRequest);
+    }
+
     const turnState = await captureTurn(
       client,
       threadId,

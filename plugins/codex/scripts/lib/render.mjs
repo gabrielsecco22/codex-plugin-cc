@@ -135,6 +135,10 @@ function pushJobDetails(lines, job, options = {}) {
   if (options.showDuration && job.duration) {
     lines.push(`  Duration: ${job.duration}`);
   }
+  for (const approval of job.pendingApprovals ?? []) {
+    lines.push(`  Awaiting approval (${approval.kind} #${approval.requestId}): ${approval.summary}`);
+    lines.push(`    Approve: /codex:approve ${job.id}    Deny: /codex:deny ${job.id}`);
+  }
   if (job.threadId) {
     lines.push(`  Codex session ID: ${job.threadId}`);
   }

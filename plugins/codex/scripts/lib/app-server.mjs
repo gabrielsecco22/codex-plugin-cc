@@ -171,11 +171,41 @@ class AppServerClientBase {
     }
   }
 
+  /**
+   * Installs the callback that answers requests the app-server makes of its
+   * client (approval prompts). It resolves with the response `result`, or with
+   * `undefined` for a request it does not handle.
+   */
+  setServerRequestHandler(handler) {
+    this.serverRequestHandler = handler;
+  }
+
+  respond(message) {
+    try {
+      this.sendMessage(message);
+    } catch {
+      // The connection is gone; the exit handler already reports it.
+    }
+  }
+
   handleServerRequest(message) {
-    this.sendMessage({
-      id: message.id,
-      error: buildJsonRpcError(-32601, `Unsupported server request: ${message.method}`)
-    });
+    const unsupported = () =>
+      this.respond({
+        id: message.id,
+        error: buildJsonRpcError(-32601, `Unsupported server request: ${message.method}`)
+      });
+    const handler = this.serverRequestHandler;
+    if (!handler) {
+      unsupported();
+      return;
+    }
+    Promise.resolve()
+      .then(() => handler(message))
+      .then(
+        (result) => (result === undefined ? unsupported() : this.respond({ id: message.id, result })),
+        (error) =>
+          this.respond({ id: message.id, error: buildJsonRpcError(error?.rpcCode ?? -32000, error?.message ?? String(error)) })
+      );
   }
 
   handleExit(error) {
