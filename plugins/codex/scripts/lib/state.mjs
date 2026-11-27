@@ -113,14 +113,79 @@ export function saveState(cwd, state) {
     removeFileIfExists(job.logFile);
   }
 
-  writePrivateFile(resolveStateFile(cwd), `${JSON.stringify(nextState, null, 2)}\n`);
+  writeStateFileAtomically(resolveStateFile(cwd), `${JSON.stringify(nextState, null, 2)}\n`);
   return nextState;
 }
 
+/** Write to a temporary file and rename it over the target, so a reader never sees half a file. */
+function writeStateFileAtomically(stateFile, content) {
+  const temporary = `${stateFile}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  try {
+    writePrivateFile(temporary, content);
+    fs.renameSync(temporary, stateFile);
+  } finally {
+    removeFileIfExists(temporary);
+  }
+}
+
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 10_000;
+
+function sleepSync(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+/**
+ * Serialises read-modify-write cycles on the job index across processes. Every
+ * background worker updates it, and two doing so at once used to lose one of
+ * the updates (a job stuck "queued" after it had finished).
+ */
+function withStateLock(cwd, fn) {
+  ensureStateDir(cwd);
+  const lockDir = path.join(resolveStateDir(cwd), "state.lock");
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let held = false;
+  while (!held) {
+    try {
+      fs.mkdirSync(lockDir);
+      held = true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        throw error;
+      }
+      try {
+        if (Date.now() - fs.statSync(lockDir).mtimeMs > LOCK_STALE_MS) {
+          fs.rmdirSync(lockDir); // Left by a process that died while holding it.
+          continue;
+        }
+      } catch {
+        continue; // Released between the two calls.
+      }
+      if (Date.now() > deadline) {
+        break; // Proceed unlocked rather than hang forever.
+      }
+      sleepSync(5);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (held) {
+      try {
+        fs.rmdirSync(lockDir);
+      } catch {
+        // Already removed.
+      }
+    }
+  }
+}
+
 export function updateState(cwd, mutate) {
-  const state = loadState(cwd);
-  mutate(state);
-  return saveState(cwd, state);
+  return withStateLock(cwd, () => {
+    const state = loadState(cwd);
+    mutate(state);
+    return saveState(cwd, state);
+  });
 }
 
 export function generateJobId(prefix = "job") {
