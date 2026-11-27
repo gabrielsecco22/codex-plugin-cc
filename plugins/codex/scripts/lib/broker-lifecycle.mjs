@@ -26,6 +26,17 @@ export function brokerEnvKey(env = process.env) {
     .slice(0, 16);
 }
 
+/**
+ * How long to wait for a new broker to start listening. It only opens its
+ * socket after the app-server behind it has initialised, which can take a
+ * while on a loaded machine; past the deadline the caller falls back to a
+ * private app-server.
+ */
+function brokerStartTimeoutMs() {
+  const configured = Number(process.env.CODEX_COMPANION_BROKER_START_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : 5000;
+}
+
 export function createBrokerSessionDir(prefix = "cxc-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -165,7 +176,7 @@ export async function ensureBrokerSession(cwd, options = {}) {
     env: options.env ?? process.env
   });
 
-  const ready = await waitForBrokerEndpoint(endpoint, options.timeoutMs ?? 2000);
+  const ready = await waitForBrokerEndpoint(endpoint, options.timeoutMs ?? brokerStartTimeoutMs());
   if (!ready) {
     teardownBrokerSession({
       endpoint,

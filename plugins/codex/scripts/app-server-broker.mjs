@@ -34,8 +34,10 @@ function send(socket, message) {
   socket.write(`${JSON.stringify(message)}\n`);
 }
 
+// Requests that act on a turn another client is streaming, so they must get
+// through while the broker is otherwise busy with it.
 function isInterruptRequest(message) {
-  return message?.method === "turn/interrupt";
+  return message?.method === "turn/interrupt" || message?.method === "turn/steer";
 }
 
 function writePidFile(pidFile) {
@@ -287,6 +289,15 @@ async function main() {
   // ensureBrokerSession would keep handing it out. Leave so the next caller
   // starts a fresh one.
   appClient.exitPromise.then(async () => {
+    // Stop being reachable first: until the socket is gone, a new client can
+    // still connect to this broker and be handed a dead app-server.
+    try {
+      if (listenTarget.kind === "unix" && fs.existsSync(listenTarget.path)) {
+        fs.unlinkSync(listenTarget.path);
+      }
+    } catch {
+      // Already removed.
+    }
     await shutdown(server).catch(() => {});
     process.exit(1);
   });

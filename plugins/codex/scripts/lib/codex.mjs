@@ -1052,6 +1052,28 @@ export async function interruptAppServerTurn(cwd, { threadId, turnId }) {
   }
 }
 
+export async function steerAppServerTurn(cwd, { threadId, turnId, message }) {
+  if (!threadId || !turnId) {
+    throw new Error("The job has no running turn to steer yet. Try again in a moment.");
+  }
+  const availability = getCodexAvailability(cwd);
+  if (!availability.available) {
+    throw new Error(availability.detail);
+  }
+  let client = null;
+  try {
+    client = await CodexAppServerClient.connect(cwd, { reuseExistingBroker: true });
+    await client.request("turn/steer", {
+      threadId,
+      expectedTurnId: turnId,
+      input: buildTurnInput(message)
+    });
+    return { steered: true, transport: client.transport };
+  } finally {
+    await client?.close().catch(() => {});
+  }
+}
+
 export async function runAppServerReview(cwd, options = {}) {
   const availability = getCodexAvailability(cwd);
   if (!availability.available) {
@@ -1154,7 +1176,22 @@ export async function runAppServerTurn(cwd, options = {}) {
   return withAppServer(cwd, async (client) => {
     let threadId;
 
-    if (options.resumeThreadId) {
+    if (options.forkThreadId) {
+      emitProgress(options.onProgress, `Forking thread ${options.forkThreadId}.`, "starting");
+      const response = await client.request("thread/fork", {
+        threadId: options.forkThreadId,
+        cwd,
+        model: options.model ?? null,
+        approvalPolicy: options.approvalPolicy ?? "never",
+        sandbox: options.sandbox ?? "read-only",
+        ephemeral: false
+      });
+      threadId = response.thread.id;
+      if (options.persistThread && options.threadName) {
+        // Named like any other task thread so --resume-last can find the fork.
+        await client.request("thread/name/set", { threadId, name: options.threadName }).catch(() => {});
+      }
+    } else if (options.resumeThreadId) {
       emitProgress(options.onProgress, `Resuming thread ${options.resumeThreadId}.`, "starting");
       const response = await resumeThread(client, options.resumeThreadId, cwd, {
         model: options.model,
