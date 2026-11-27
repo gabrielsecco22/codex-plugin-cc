@@ -32,11 +32,31 @@ function shellEscape(value) {
   return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
 }
 
+/**
+ * Sets `name` in the Claude env file, replacing any export of it already there.
+ *
+ * Claude Code fires SessionStart again on every resume and compaction and
+ * prepends the whole file to each Bash call, so appending blindly grows the
+ * file without bound (on Windows it ends up past the 8191-character command
+ * limit and truncates every Bash call).
+ */
 function appendEnvVar(name, value) {
-  if (!process.env.CLAUDE_ENV_FILE || value == null || value === "") {
+  const envFile = process.env.CLAUDE_ENV_FILE;
+  if (!envFile || value == null || value === "") {
     return;
   }
-  fs.appendFileSync(process.env.CLAUDE_ENV_FILE, `export ${name}=${shellEscape(value)}\n`, "utf8");
+  const line = `export ${name}=${shellEscape(value)}`;
+  const prefix = `export ${name}=`;
+  let kept = [];
+  try {
+    kept = fs
+      .readFileSync(envFile, "utf8")
+      .split("\n")
+      .filter((existing) => existing !== "" && !existing.startsWith(prefix));
+  } catch {
+    // No env file yet: nothing to carry over.
+  }
+  fs.writeFileSync(envFile, `${[...kept, line].join("\n")}\n`, "utf8");
 }
 
 function cleanupSessionJobs(cwd, sessionId) {

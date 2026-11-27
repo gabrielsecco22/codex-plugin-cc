@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import process from "node:process";
+import { appendPrivateFile, writePrivateFile } from "./fs.mjs";
 
 import { readJobFile, resolveJobFile, resolveJobLogFile, upsertJob, writeJobFile } from "./state.mjs";
 
@@ -38,19 +39,19 @@ export function appendLogLine(logFile, message) {
   if (!logFile || !normalized) {
     return;
   }
-  fs.appendFileSync(logFile, `[${nowIso()}] ${normalized}\n`, "utf8");
+  appendPrivateFile(logFile, `[${nowIso()}] ${normalized}\n`);
 }
 
 export function appendLogBlock(logFile, title, body) {
   if (!logFile || !body) {
     return;
   }
-  fs.appendFileSync(logFile, `\n[${nowIso()}] ${title}\n${String(body).trimEnd()}\n`, "utf8");
+  appendPrivateFile(logFile, `\n[${nowIso()}] ${title}\n${String(body).trimEnd()}\n`);
 }
 
 export function createJobLogFile(workspaceRoot, jobId, title) {
   const logFile = resolveJobLogFile(workspaceRoot, jobId);
-  fs.writeFileSync(logFile, "", "utf8");
+  writePrivateFile(logFile, "");
   if (title) {
     appendLogLine(logFile, `Starting ${title}.`);
   }
