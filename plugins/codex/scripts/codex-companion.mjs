@@ -19,7 +19,8 @@ import {
     parseStructuredOutput,
     readOutputSchema,
     runAppServerReview,
-    runAppServerTurn
+    runAppServerTurn,
+    steerAppServerTurn
   } from "./lib/codex.mjs";
 import { resolveClaudeSessionPath } from "./lib/claude-session-transfer.mjs";
 import {
@@ -89,11 +90,12 @@ function printUsage() {
       "  node scripts/codex-companion.mjs setup [--enable-review-gate|--disable-review-gate] [--json]",
       "  node scripts/codex-companion.mjs review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>]",
       "  node scripts/codex-companion.mjs adversarial-review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [focus text]",
-      "  node scripts/codex-companion.mjs task [--background] [--write|--sandbox <read-only|workspace-write|danger-full-access>] [--approval <never|on-request|on-failure>] [--resume-last|--resume|--fresh] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh>] [prompt]",
+      "  node scripts/codex-companion.mjs task [--background] [--write|--sandbox <read-only|workspace-write|danger-full-access>] [--approval <never|on-request|on-failure>] [--resume-last|--resume|--fresh|--fork <job-id|thread-id>] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh>] [prompt]",
       "  node scripts/codex-companion.mjs transfer [--source <claude-jsonl>] [--json]",
       "  node scripts/codex-companion.mjs status [job-id] [--all] [--json]",
       "  node scripts/codex-companion.mjs result [job-id] [--json]",
       "  node scripts/codex-companion.mjs cancel [job-id] [--json]",
+      "  node scripts/codex-companion.mjs steer [job-id] <message> [--json]",
       "  node scripts/codex-companion.mjs approvals [job-id] [--json]",
       "  node scripts/codex-companion.mjs approve [job-id] [--request <id>] [--session] [--json]",
       "  node scripts/codex-companion.mjs deny [job-id] [--request <id>] [--json]"
@@ -567,6 +569,7 @@ async function executeTaskRun(request) {
 
   const result = await runAppServerTurn(workspaceRoot, {
     resumeThreadId,
+    forkThreadId: request.forkThreadId ?? null,
     prompt: request.prompt,
     defaultPrompt: resumeThreadId ? DEFAULT_CONTINUE_PROMPT : "",
     model: request.model,
@@ -696,8 +699,9 @@ function buildTaskJob(workspaceRoot, taskMetadata, write) {
   });
 }
 
-function buildTaskRequest({ cwd, model, effort, prompt, write, sandbox, approvalPolicy, resumeLast, jobId }) {
+function buildTaskRequest({ cwd, model, effort, prompt, write, sandbox, approvalPolicy, resumeLast, forkThreadId = null, jobId }) {
   return {
+    forkThreadId,
     cwd,
     model,
     effort,
@@ -858,7 +862,7 @@ async function handleReview(argv) {
 
 async function handleTask(argv) {
   const { options, positionals } = parseCommandInput(argv, {
-    valueOptions: ["model", "effort", "cwd", "prompt-file", "sandbox", "approval"],
+    valueOptions: ["model", "effort", "cwd", "prompt-file", "sandbox", "approval", "fork"],
     booleanOptions: ["json", "write", "resume-last", "resume", "fresh", "background"],
     aliasMap: {
       m: "model"
@@ -876,6 +880,10 @@ async function handleTask(argv) {
   if (resumeLast && fresh) {
     throw new Error("Choose either --resume/--resume-last or --fresh.");
   }
+  if (options.fork && (resumeLast || fresh)) {
+    throw new Error("--fork starts a new thread from a copy of another one, so it cannot be combined with --resume, --resume-last or --fresh.");
+  }
+  const forkThreadId = options.fork ? resolveForkSource(workspaceRoot, String(options.fork)) : null;
   const sandbox = normalizeSandbox(options.sandbox, Boolean(options.write));
   const approvalPolicy = normalizeApprovalPolicy(options.approval, { background: Boolean(options.background) });
   const write = sandbox !== "read-only";
@@ -898,6 +906,7 @@ async function handleTask(argv) {
       sandbox,
       approvalPolicy,
       resumeLast,
+      forkThreadId,
       jobId: job.id
     });
     const { payload } = enqueueBackgroundTask(cwd, job, request);
@@ -918,6 +927,7 @@ async function handleTask(argv) {
         sandbox,
         approvalPolicy,
         resumeLast,
+        forkThreadId,
         jobId: job.id,
         onProgress: progress
       }),
@@ -1125,6 +1135,45 @@ async function handleCancel(argv) {
   outputCommandResult(payload, renderCancelReport(nextJob), options.json);
 }
 
+/** A job id (or prefix) names the thread that job ran on; anything else is taken as a thread id. */
+function resolveForkSource(workspaceRoot, reference) {
+  const job = listJobs(workspaceRoot).find((entry) => entry.threadId && (entry.id === reference || entry.id.startsWith(reference)));
+  return job ? job.threadId : reference;
+}
+
+async function handleSteer(argv) {
+  const { options, positionals } = parseCommandInput(argv, { valueOptions: ["cwd"], booleanOptions: ["json"] });
+  const cwd = resolveCommandCwd(options);
+  const workspaceRoot = resolveWorkspaceRoot(cwd);
+
+  const [first, ...rest] = positionals;
+  const activeJobs = listJobs(workspaceRoot).filter((job) => job.status === "queued" || job.status === "running");
+  const named = first ? activeJobs.find((job) => job.id === first || job.id.startsWith(first)) : null;
+  const message = (named ? rest : positionals).join(" ").trim();
+  if (!message) {
+    throw new Error("Say what to change: /codex:steer [job-id] <message>.");
+  }
+
+  let target;
+  try {
+    target = resolveCancelableJob(cwd, named ? named.id : "", { env: process.env });
+  } catch (error) {
+    throw new Error(error.message.replace("to cancel", "to steer").replace("/codex:cancel", "/codex:steer"));
+  }
+  const { job } = target;
+  const stored = readStoredJob(workspaceRoot, job.id) ?? {};
+  const threadId = stored.threadId ?? job.threadId ?? null;
+  const turnId = stored.turnId ?? job.turnId ?? null;
+
+  const outcome = await steerAppServerTurn(cwd, { threadId, turnId, message });
+  appendLogLine(job.logFile, `Steered: ${message}`);
+  outputCommandResult(
+    { jobId: job.id, steered: outcome.steered, message },
+    `Sent to ${job.id}: ${message}\n`,
+    options.json
+  );
+}
+
 function resolveApprovalJob(cwd, reference) {
   if (reference) {
     return resolveCancelableJob(cwd, reference, { env: process.env });
@@ -1238,6 +1287,9 @@ async function main() {
       break;
     case "cancel":
       await handleCancel(argv);
+      break;
+    case "steer":
+      await handleSteer(argv);
       break;
     case "approvals":
       handleApprovals(argv);

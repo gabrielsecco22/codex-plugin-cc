@@ -710,6 +710,24 @@ rl.on("line", (line) => {
 	        break;
 	      }
 
+	      case "turn/steer": {
+	        const text = (message.params.input || []).filter((entry) => entry.type === "text").map((entry) => entry.text).join("\\n");
+	        state.lastSteer = { threadId: message.params.threadId, expectedTurnId: message.params.expectedTurnId, text };
+	        saveState(state);
+	        send({ id: message.id, result: { turnId: message.params.expectedTurnId } });
+	        break;
+	      }
+
+	      case "thread/fork": {
+	        const source = ensureThread(state, message.params.threadId);
+	        const forked = nextThread(state, message.params.cwd || source.cwd, false);
+	        state.lastFork = { threadId: message.params.threadId, forkedThreadId: forked.id, params: message.params };
+	        saveState(state);
+	        send({ id: message.id, result: { thread: buildThread(forked), model: "gpt-5.4", modelProvider: "openai", cwd: forked.cwd, approvalPolicy: "never", sandbox: { type: "readOnly" } } });
+	        send({ method: "thread/started", params: { thread: { id: forked.id } } });
+	        break;
+	      }
+
 	      case "turn/interrupt": {
 	        state.lastInterrupt = {
 	          threadId: message.params.threadId,
@@ -757,6 +775,8 @@ export function buildEnv(binDir) {
     ...process.env,
     PATH: `${binDir}${sep}${process.env.PATH}`,
     // Brokers are detached; without this the suite leaves one running per test.
-    CODEX_COMPANION_BROKER_IDLE_MS: process.env.CODEX_COMPANION_BROKER_IDLE_MS ?? "15000"
+    CODEX_COMPANION_BROKER_IDLE_MS: process.env.CODEX_COMPANION_BROKER_IDLE_MS ?? "15000",
+    // The suite runs files in parallel; a slow start must not read as "no broker".
+    CODEX_COMPANION_BROKER_START_TIMEOUT_MS: process.env.CODEX_COMPANION_BROKER_START_TIMEOUT_MS ?? "30000"
   };
 }
