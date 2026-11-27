@@ -1,19 +1,19 @@
 {
-  "name": "openai-codex",
+  "name": "codex-hybrid",
   "owner": {
-    "name": "OpenAI"
+    "name": "Gabriel Secco"
   },
   "metadata": {
-    "description": "Codex plugins to use in Claude Code for delegation and code review.",
-    "version": "1.0.6"
+    "description": "Hybrid fork of the official Codex plugin for Claude Code: robust jobs, approvals, steering, fork, token reporting, exec fallback and an MCP server.",
+    "version": "1.1.0"
   },
   "plugins": [
     {
       "name": "codex",
-      "description": "Use Codex from Claude Code to review code or delegate tasks.",
-      "version": "1.0.6",
+      "description": "Use Codex from Claude Code to review code or delegate tasks, with approvals, steering, forking and sturdier background jobs.",
+      "version": "1.1.0",
       "author": {
-        "name": "OpenAI"
+        "name": "OpenAI (original); Gabriel Secco (fork)"
       },
       "source": "./plugins/codex"
     }

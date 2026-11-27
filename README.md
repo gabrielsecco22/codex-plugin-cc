@@ -1,17 +1,38 @@
-# Codex plugin for Claude Code
+# Codex plugin for Claude Code (hybrid fork)
 
 Use Codex from inside Claude Code for code reviews or to delegate tasks to Codex.
 
-This plugin is for Claude Code users who want an easy way to start using Codex from the workflow
-they already have.
-
-<video src="./docs/plugin-demo.webm" controls muted playsinline autoplay></video>
+This is a fork of [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) that keeps
+everything the official plugin does and adds what was missing in day-to-day use: robust background
+jobs, cancellation that actually stops the command, approvals, steering, forking, token and exit-code
+reporting, a `codex exec` fallback and an MCP server. It installs under the same command names
+(`/codex:*`), so it is a drop-in replacement: **install it instead of the official plugin, not next
+to it.**
 
 ## What You Get
 
 - `/codex:review` for a normal read-only Codex review
 - `/codex:adversarial-review` for a steerable challenge review
 - `/codex:rescue`, `/codex:transfer`, `/codex:status`, `/codex:result`, and `/codex:cancel` to delegate work, hand off sessions, and manage background jobs
+- `/codex:approve`, `/codex:deny` and `/codex:approvals` to answer the prompts of a background job
+- `/codex:steer` to redirect a running job, and `task --fork` to branch from an earlier thread
+- a dependency-free MCP server (`scripts/mcp-server.mjs`) so non-Claude-Code clients can use the same commands
+
+### What changed from the official plugin
+
+| Area | Official 1.0.6 | This fork |
+| --- | --- | --- |
+| App-server dies mid-turn | The job stays `running` forever and the shared broker wedges | The job fails in about a second, the broker exits and the next call starts a fresh one |
+| `/codex:cancel` | Interrupts the turn; the shell command keeps running | Also cleans the thread's background terminals, so the command stops |
+| Orphaned brokers | Live until `SessionEnd` runs | Exit on their own after `CODEX_COMPANION_BROKER_IDLE_MS` (30 min) and are not reused under a different `PATH` or `CODEX_HOME` |
+| `CLAUDE_ENV_FILE` | Grows on every resume and compaction (upstream issue 528) | Rewritten in place, other tools' lines are kept |
+| Job state on disk | World-readable (0644) | Owner-only (0600 files, 0700 directories) |
+| Permissions | Read-only, or `--write` | `--sandbox read-only\|workspace-write\|danger-full-access` and `--approval never\|on-request\|on-failure`; read-only and `never` stay the defaults |
+| Approvals | Refused with `-32601` | Background jobs ask; you answer with `/codex:approve` or `/codex:deny` |
+| Results | Prose only | Token usage and every command's exit code in `--json`, `/codex:status` and `/codex:result` |
+| Errors | Raw API text | Common failures (expired login, unsupported model, usage limit, stopped app-server) get a one-line hint |
+| Codex without an app-server | Unsupported | Tasks run through `codex exec` and `/codex:setup` says what is unavailable |
+| Protocol drift | Found by users | A test generates the installed Codex's JSON schema and fails if the plugin uses a method it lacks |
 
 ## Requirements
 
@@ -21,16 +42,18 @@ they already have.
 
 ## Install
 
+If you have the official plugin installed, remove it first (`/plugin uninstall codex@openai-codex`): both register `/codex:*`.
+
 Add the marketplace in Claude Code:
 
 ```bash
-/plugin marketplace add openai/codex-plugin-cc
+/plugin marketplace add gabrielsecco22/codex-plugin-cc
 ```
 
 Install the plugin:
 
 ```bash
-/plugin install codex@openai-codex
+/plugin install codex@codex-hybrid
 ```
 
 Reload plugins:
@@ -217,6 +240,38 @@ Examples:
 /codex:cancel task-abc123
 ```
 
+### `/codex:approve`, `/codex:deny` and `/codex:approvals`
+
+A background task started with `--approval on-request` (or `on-failure`) pauses whenever Codex wants to
+run a command or change files, and waits for you:
+
+```bash
+/codex:rescue --background --approval on-request --sandbox read-only create the release notes
+/codex:approvals
+/codex:approve task-abc123
+/codex:approve task-abc123 --session
+/codex:deny task-abc123
+```
+
+`/codex:status` also lists what a job is waiting on. A request nobody answers within
+`CODEX_COMPANION_APPROVAL_TIMEOUT_MS` (default 15 minutes) is declined, so the job cannot hang. `--session`
+asks Codex to remember the approval, and is refused if Codex did not offer it for that request. When Codex
+offers no "decline", deny sends the "cancel" it does offer. Approvals need `--background`.
+
+### `/codex:steer`
+
+Sends new instructions to the turn a background job is running:
+
+```bash
+/codex:steer task-abc123 also keep the public API stable
+```
+
+### Sandbox and forking
+
+`task` (and `/codex:rescue`) accept `--sandbox read-only|workspace-write|danger-full-access`. `--write` is
+kept as an alias for `workspace-write`; `danger-full-access` prints a warning and is never chosen for you.
+`--fork <job-id|thread-id>` starts from a copy of an earlier thread and leaves the original untouched.
+
 ### `/codex:setup`
 
 Checks whether Codex is installed and authenticated.
@@ -290,6 +345,37 @@ Check out the Codex docs for more [configuration options](https://developers.ope
 Delegated tasks and any [stop gate](#what-does-the-review-gate-do) run can also be directly resumed inside Codex by running `codex resume` either with the specific session ID you received from running `/codex:result` or `/codex:status` or by selecting it from the list.
 
 This way you can review the Codex work or continue the work there.
+
+## Configuration
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CODEX_COMPANION_BROKER_IDLE_MS` | `1800000` | A broker with no clients exits after this long |
+| `CODEX_COMPANION_BROKER_START_TIMEOUT_MS` | `5000` | How long to wait for a new broker before using a private app-server |
+| `CODEX_COMPANION_APPROVAL_TIMEOUT_MS` | `900000` | A pending approval is declined after this long |
+| `CODEX_COMPANION_EXPERIMENTAL_API` | on | Set to `0` to stop opting in to the experimental app-server API (cancel then cannot stop the command) |
+| `CODEX_COMPANION_MODE` | auto | `exec` forces the `codex exec` fallback |
+
+`/codex:setup` reports the runtime in use (`app-server` or the `exec` fallback) and which features it supports.
+
+## MCP server
+
+`plugins/codex/scripts/mcp-server.mjs` speaks MCP over stdio with no dependencies and exposes the commands as
+tools (`codex_task`, `codex_review`, `codex_status`, `codex_approve`, `codex_steer`, ...). Each tool runs the
+same companion script, so permissions and job state match the slash commands. Point any MCP client at it:
+
+```json
+{ "mcpServers": { "codex": { "command": "node", "args": ["/path/to/plugins/codex/scripts/mcp-server.mjs"] } } }
+```
+
+## Credits and license
+
+Based on [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) by OpenAI, under the Apache
+License 2.0 (see `LICENSE` and `NOTICE`). Changes in this fork are marked in the git history. The
+approval, steering and session-control ideas follow the protocol use in
+[kvokka/codex-mcp](https://github.com/kvokka/codex-mcp) (MIT), and the `codex exec` fallback and
+compatibility report the ones in [xihuai18/codex-mcp](https://github.com/xihuai18/codex-mcp) (MIT); no code
+was copied from either.
 
 ## FAQ
 

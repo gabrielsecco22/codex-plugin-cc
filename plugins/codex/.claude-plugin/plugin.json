@@ -1,8 +1,8 @@
 {
   "name": "codex",
-  "version": "1.0.6",
-  "description": "Use Codex from Claude Code to review code or delegate tasks.",
+  "version": "1.1.0",
+  "description": "Use Codex from Claude Code to review code or delegate tasks, with approvals, steering, forking and sturdier background jobs.",
   "author": {
-    "name": "OpenAI"
+    "name": "OpenAI (original); Gabriel Secco (fork)"
   }
 }
