@@ -71,6 +71,29 @@ async function main() {
   let activeStreamSocket = null;
   let activeStreamThreadIds = null;
   const sockets = new Set();
+  // Requests the app-server made of its client (approval prompts) that are
+  // waiting for the connected job worker to answer.
+  const pendingServerRequests = new Map();
+
+  appClient.setServerRequestHandler((message) => {
+    const target = activeRequestSocket ?? activeStreamSocket;
+    if (!target) {
+      return undefined;
+    }
+    return new Promise((resolve, reject) => {
+      pendingServerRequests.set(message.id, { resolve, reject, socket: target });
+      send(target, message);
+    });
+  });
+
+  function rejectServerRequestsOf(socket) {
+    for (const [id, pending] of pendingServerRequests) {
+      if (pending.socket === socket) {
+        pendingServerRequests.delete(id);
+        pending.reject(Object.assign(new Error("The client waiting on this request disconnected."), { rpcCode: -32000 }));
+      }
+    }
+  }
 
   function clearSocketOwnership(socket) {
     if (activeRequestSocket === socket) {
@@ -141,6 +164,20 @@ async function main() {
             id: null,
             error: buildJsonRpcError(-32700, `Invalid JSON: ${error.message}`)
           });
+          continue;
+        }
+
+        // A reply to a request the app-server made of its client.
+        if (message.id !== undefined && message.method === undefined) {
+          const pending = pendingServerRequests.get(message.id);
+          if (pending && pending.socket === socket) {
+            pendingServerRequests.delete(message.id);
+            if (message.error) {
+              pending.reject(Object.assign(new Error(message.error.message ?? "request refused"), { rpcCode: message.error.code }));
+            } else {
+              pending.resolve(message.result ?? {});
+            }
+          }
           continue;
         }
 
@@ -225,11 +262,13 @@ async function main() {
 
     socket.on("close", () => {
       sockets.delete(socket);
+      rejectServerRequestsOf(socket);
       clearSocketOwnership(socket);
     });
 
     socket.on("error", () => {
       sockets.delete(socket);
+      rejectServerRequestsOf(socket);
       clearSocketOwnership(socket);
     });
   });

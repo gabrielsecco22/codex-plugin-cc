@@ -121,6 +121,20 @@ function appendActiveJobsTable(lines, jobs) {
   }
 }
 
+const numberFormat = new Intl.NumberFormat("en-US");
+
+export function formatTokenUsage(usage) {
+  if (!usage || usage.total == null) {
+    return null;
+  }
+  const n = (value) => numberFormat.format(value ?? 0);
+  return `${n(usage.total)} total (${n(usage.input)} input, ${n(usage.cachedInput)} cached; ${n(usage.output)} output)`;
+}
+
+function formatFailedCommands(failed) {
+  return (failed ?? []).map((entry) => `${entry.command} (exit ${entry.exitCode})`).join("; ");
+}
+
 function pushJobDetails(lines, job, options = {}) {
   lines.push(`- ${formatJobLine(job)}`);
   if (job.summary) {
@@ -134,6 +148,14 @@ function pushJobDetails(lines, job, options = {}) {
   }
   if (options.showDuration && job.duration) {
     lines.push(`  Duration: ${job.duration}`);
+  }
+  for (const approval of job.pendingApprovals ?? []) {
+    lines.push(`  Awaiting approval (${approval.kind} #${approval.requestId}): ${approval.summary}`);
+    lines.push(`    Approve: /codex:approve ${job.id}    Deny: /codex:deny ${job.id}`);
+  }
+  const tokens = formatTokenUsage(job.tokenUsage);
+  if (tokens) {
+    lines.push(`  Tokens: ${tokens}`);
   }
   if (job.threadId) {
     lines.push(`  Codex session ID: ${job.threadId}`);
@@ -404,10 +426,19 @@ export function renderStoredJobResult(job, storedJob) {
     "";
   if (rawOutput) {
     const output = rawOutput.endsWith("\n") ? rawOutput : `${rawOutput}\n`;
-    if (!threadId) {
-      return output;
+    const extras = [];
+    const tokens = formatTokenUsage(storedJob?.result?.tokenUsage ?? storedJob?.tokenUsage);
+    if (tokens) {
+      extras.push(`Tokens: ${tokens}`);
     }
-    return `${output}\nCodex session ID: ${threadId}\nResume in Codex: ${resumeCommand}\n`;
+    if (storedJob?.result?.failedCommands?.length) {
+      extras.push(`Failed commands: ${formatFailedCommands(storedJob.result.failedCommands)}`);
+    }
+    const footer = extras.length ? `\n${extras.join("\n")}\n` : "";
+    if (!threadId) {
+      return `${output}${footer}`;
+    }
+    return `${output}${footer}\nCodex session ID: ${threadId}\nResume in Codex: ${resumeCommand}\n`;
   }
 
   if (storedJob?.rendered) {

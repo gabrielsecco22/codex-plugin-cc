@@ -16,6 +16,7 @@ const readline = require("node:readline");
 	const STATE_PATH = ${JSON.stringify(statePath)};
 	const BEHAVIOR = ${JSON.stringify(behavior)};
 	const interruptibleTurns = new Map();
+	let pendingApproval = null;
 
 	function loadState() {
 	  if (!fs.existsSync(STATE_PATH)) {
@@ -171,6 +172,18 @@ function emitTurnCompleted(threadId, turnId, item) {
       send({ method: "item/completed", params: { threadId, turnId, item: entry.completed } });
     }
   }
+  send({
+    method: "thread/tokenUsage/updated",
+    params: {
+      threadId,
+      turnId,
+      tokenUsage: {
+        last: { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 1250 },
+        total: { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 1250 },
+        modelContextWindow: 200000
+      }
+    }
+  });
   send({ method: "turn/completed", params: { threadId, turn: buildTurn(turnId, "completed") } });
 }
 
@@ -283,6 +296,27 @@ rl.on("line", (line) => {
   const message = JSON.parse(line);
   const state = loadState();
 
+  // A reply to a request this fake sent (the approval prompt), not a client request.
+  if (message.method === undefined && message.id !== undefined) {
+    if (pendingApproval && message.id === pendingApproval.id) {
+      const decision = message.error ? "error:" + message.error.message : message.result && message.result.decision;
+      state.lastApprovalResponse = message.error ? { error: message.error } : message.result;
+      saveState(state);
+      const { threadId, turnId } = pendingApproval;
+      pendingApproval = null;
+      send({
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          item: { type: "agentMessage", id: "msg_" + turnId, text: "decision: " + decision, phase: "final_answer" }
+        }
+      });
+      send({ method: "turn/completed", params: { threadId, turn: buildTurn(turnId, "completed") } });
+    }
+    return;
+  }
+
   try {
     switch (message.method) {
       case "initialize":
@@ -313,6 +347,8 @@ rl.on("line", (line) => {
           throw new Error("thread/start.persistFullHistory requires experimentalApi capability");
         }
         const thread = nextThread(state, message.params.cwd, message.params.ephemeral);
+        state.lastThreadStart = message.params;
+        saveState(state);
         send({ id: message.id, result: { thread: buildThread(thread), model: message.params.model || "gpt-5.4", modelProvider: "openai", serviceTier: null, cwd: thread.cwd, approvalPolicy: "never", sandbox: { type: "readOnly", access: { type: "fullAccess" }, networkAccess: false }, reasoningEffort: null } });
         send({ method: "thread/started", params: { thread: { id: thread.id } } });
         break;
@@ -441,6 +477,9 @@ rl.on("line", (line) => {
           // Simulate the app-server dying mid-turn, without answering.
           process.exit(137);
         }
+        if (BEHAVIOR === "model-unsupported") {
+          throw new Error("The 'gpt-6.1-terra' model is not supported when using Codex with a ChatGPT account.");
+        }
 	        const thread = ensureThread(state, message.params.threadId);
 	        const prompt = (message.params.input || [])
           .filter((item) => item.type === "text")
@@ -457,6 +496,19 @@ rl.on("line", (line) => {
 	        };
 	        saveState(state);
 	        send({ id: message.id, result: { turn: buildTurn(turnId) } });
+        if (BEHAVIOR === "needs-approval" || BEHAVIOR === "needs-approval-narrow" || BEHAVIOR === "needs-file-approval") {
+          send({ method: "turn/started", params: { threadId: thread.id, turn: buildTurn(turnId) } });
+          pendingApproval = { id: "srv-approval-1", threadId: thread.id, turnId };
+          const fileChange = BEHAVIOR === "needs-file-approval";
+          send({
+            id: "srv-approval-1",
+            method: fileChange ? "item/fileChange/requestApproval" : "item/commandExecution/requestApproval",
+            params: fileChange
+              ? { threadId: thread.id, turnId, itemId: "item-1", reason: "write the config file", grantRoot: "/tmp/project", startedAtMs: 1 }
+              : { threadId: thread.id, turnId, itemId: "item-1", command: "touch created.txt", cwd: thread.cwd, reason: "create a file", availableDecisions: BEHAVIOR === "needs-approval-narrow" ? ["accept", "cancel"] : ["accept", "acceptForSession", "decline", "cancel"], startedAtMs: 1 }
+          });
+          break;
+        }
         if (BEHAVIOR === "crash-mid-turn") {
           // The turn started and was acknowledged; then the app-server dies.
           send({ method: "turn/started", params: { threadId: thread.id, turn: buildTurn(turnId) } });
@@ -578,6 +630,34 @@ rl.on("line", (line) => {
         }
 
         const items = [
+          ...(BEHAVIOR === "command-fails"
+            ? [
+                {
+                  completed: {
+                    type: "commandExecution",
+                    id: "cmd_" + turnId,
+                    command: "npm test",
+                    cwd: thread.cwd,
+                    status: "completed",
+                    exitCode: 3,
+                    aggregatedOutput: "1 failing",
+                    durationMs: 1200
+                  }
+                },
+                {
+                  completed: {
+                    type: "commandExecution",
+                    id: "cmd2_" + turnId,
+                    command: "git status",
+                    cwd: thread.cwd,
+                    status: "completed",
+                    exitCode: 0,
+                    aggregatedOutput: "",
+                    durationMs: 20
+                  }
+                }
+              ]
+            : []),
           ...(BEHAVIOR === "with-reasoning"
             ? [
                 {
