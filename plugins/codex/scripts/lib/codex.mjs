@@ -34,6 +34,7 @@
  *   onProgress: ProgressReporter | null
  * }} TurnCaptureState
  */
+import { EXEC_MODE_LIMITS, runExecTurn } from "./codex-exec.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -926,14 +927,30 @@ async function getCodexAuthStatusFromClient(client, cwd) {
   }
 }
 
+/**
+ * `mode` is "app-server" when the full runtime is there, or "exec" when this
+ * Codex has no app-server (or CODEX_COMPANION_MODE=exec forces it) but can
+ * still run `codex exec`, which covers plain tasks.
+ */
 export function getCodexAvailability(cwd) {
   const versionStatus = binaryAvailable("codex", ["--version"], { cwd });
   if (!versionStatus.available) {
     return versionStatus;
   }
 
-  const appServerStatus = binaryAvailable("codex", ["app-server", "--help"], { cwd });
+  const forceExec = process.env.CODEX_COMPANION_MODE === "exec";
+  const appServerStatus = forceExec
+    ? { available: false, detail: "CODEX_COMPANION_MODE=exec" }
+    : binaryAvailable("codex", ["app-server", "--help"], { cwd });
   if (!appServerStatus.available) {
+    const execStatus = binaryAvailable("codex", ["exec", "--help"], { cwd });
+    if (execStatus.available) {
+      return {
+        available: true,
+        mode: "exec",
+        detail: `${versionStatus.detail}; app-server unavailable (${appServerStatus.detail}), using the codex exec fallback`
+      };
+    }
     return {
       available: false,
       detail: `${versionStatus.detail}; advanced runtime unavailable: ${appServerStatus.detail}`
@@ -942,6 +959,7 @@ export function getCodexAvailability(cwd) {
 
   return {
     available: true,
+    mode: "app-server",
     detail: `${versionStatus.detail}; advanced runtime available`
   };
 }
@@ -978,6 +996,16 @@ export async function getCodexAuthStatus(cwd, options = {}) {
       requiresOpenaiAuth: null,
       provider: null
     };
+  }
+
+  if (availability.mode === "exec") {
+    const login = binaryAvailable("codex", ["login", "status"], { cwd });
+    return buildAuthStatus({
+      loggedIn: login.available,
+      detail: login.available ? login.detail : `not authenticated (${login.detail})`,
+      source: "login-status",
+      verified: false
+    });
   }
 
   let client = null;
@@ -1079,6 +1107,9 @@ export async function runAppServerReview(cwd, options = {}) {
   if (!availability.available) {
     throw new Error("Codex CLI is not installed or is missing required runtime support. Install it with `npm install -g @openai/codex`, then rerun `/codex:setup`.");
   }
+  if (availability.mode === "exec") {
+    throw new Error(`Reviews are not available: ${EXEC_MODE_LIMITS}`);
+  }
 
   return withAppServer(cwd, async (client) => {
     emitProgress(options.onProgress, "Starting Codex review thread.", "starting");
@@ -1171,6 +1202,9 @@ export async function runAppServerTurn(cwd, options = {}) {
   const availability = getCodexAvailability(cwd);
   if (!availability.available) {
     throw new Error("Codex CLI is not installed or is missing required runtime support. Install it with `npm install -g @openai/codex`, then rerun `/codex:setup`.");
+  }
+  if (availability.mode === "exec") {
+    return runExecTurn(cwd, options);
   }
 
   return withAppServer(cwd, async (client) => {

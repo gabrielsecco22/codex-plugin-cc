@@ -109,3 +109,17 @@ test("task --fork accepts a job id and refuses to combine with resume", () => {
   assert.match(clash.stderr, /--fork/);
   f.stop();
 });
+
+test("a steer message that starts like a job id is still a message", async () => {
+  const f = fixture("interruptible-slow-task");
+  const jobId = JSON.parse(f.cc("task", "--background", "--json", "refactor the module").stdout).jobId;
+  const job = await waitFor(() => runningJob(f, jobId));
+
+  const result = f.cc("steer", "task", "list", "first", "--json");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.fakeState().lastSteer.text, "task list first");
+  assert.equal(f.fakeState().lastSteer.expectedTurnId, job.turnId);
+
+  f.cc("cancel", jobId);
+  f.stop();
+});

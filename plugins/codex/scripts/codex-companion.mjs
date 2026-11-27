@@ -31,6 +31,7 @@ import {
   submitApprovalDecision,
   waitForApprovalDecision
 } from "./lib/approvals.mjs";
+import { EXEC_MODE_LIMITS } from "./lib/codex-exec.mjs";
 import { withHint } from "./lib/errors.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
 import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
@@ -264,6 +265,25 @@ function firstMeaningfulLine(text, fallback) {
   return line ?? fallback;
 }
 
+/** What this Codex install supports, so a missing feature is explained rather than discovered by failing. */
+function buildCompatReport(codexStatus) {
+  const mode = codexStatus.available ? (codexStatus.mode ?? null) : null;
+  const appServer = mode === "app-server";
+  const experimentalApi = process.env.CODEX_COMPANION_EXPERIMENTAL_API !== "0";
+  return {
+    mode,
+    codexVersion: /(\d+\.\d+\.\d+(?:[-.\w]*)?)/.exec(codexStatus.detail ?? "")?.[1] ?? null,
+    experimentalApi,
+    features: {
+      review: appServer,
+      approvals: appServer,
+      steer: appServer,
+      fork: appServer,
+      cancelStopsCommands: appServer && experimentalApi
+    }
+  };
+}
+
 async function buildSetupReport(cwd, actionsTaken = []) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   const nodeStatus = binaryAvailable("node", ["--version"], { cwd });
@@ -286,6 +306,7 @@ async function buildSetupReport(cwd, actionsTaken = []) {
 
   return {
     ready: nodeStatus.available && codexStatus.available && authStatus.loggedIn,
+    compat: buildCompatReport(codexStatus),
     node: nodeStatus,
     npm: npmStatus,
     codex: codexStatus,
@@ -887,6 +908,12 @@ async function handleTask(argv) {
   const sandbox = normalizeSandbox(options.sandbox, Boolean(options.write));
   const approvalPolicy = normalizeApprovalPolicy(options.approval, { background: Boolean(options.background) });
   const write = sandbox !== "read-only";
+  if (approvalPolicy !== "never" || forkThreadId) {
+    const availability = getCodexAvailability(cwd);
+    if (availability.available && availability.mode === "exec") {
+      throw new Error(`${approvalPolicy !== "never" ? "--approval" : "--fork"} is not available: ${EXEC_MODE_LIMITS}`);
+    }
+  }
   const taskMetadata = buildTaskRunMetadata({
     prompt,
     resumeLast
@@ -1135,9 +1162,19 @@ async function handleCancel(argv) {
   outputCommandResult(payload, renderCancelReport(nextJob), options.json);
 }
 
+const MIN_JOB_PREFIX = 8;
+
+/**
+ * An exact id, or a prefix long enough not to be an ordinary word: a steer
+ * message starting with "task" must not be read as a job reference.
+ */
+function matchesJobReference(jobId, reference) {
+  return jobId === reference || (reference.length >= MIN_JOB_PREFIX && jobId.startsWith(reference));
+}
+
 /** A job id (or prefix) names the thread that job ran on; anything else is taken as a thread id. */
 function resolveForkSource(workspaceRoot, reference) {
-  const job = listJobs(workspaceRoot).find((entry) => entry.threadId && (entry.id === reference || entry.id.startsWith(reference)));
+  const job = listJobs(workspaceRoot).find((entry) => entry.threadId && matchesJobReference(entry.id, reference));
   return job ? job.threadId : reference;
 }
 
@@ -1148,7 +1185,7 @@ async function handleSteer(argv) {
 
   const [first, ...rest] = positionals;
   const activeJobs = listJobs(workspaceRoot).filter((job) => job.status === "queued" || job.status === "running");
-  const named = first ? activeJobs.find((job) => job.id === first || job.id.startsWith(first)) : null;
+  const named = first ? activeJobs.find((job) => matchesJobReference(job.id, first)) : null;
   const message = (named ? rest : positionals).join(" ").trim();
   if (!message) {
     throw new Error("Say what to change: /codex:steer [job-id] <message>.");
