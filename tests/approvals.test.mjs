@@ -148,3 +148,27 @@ test("when Codex does not offer decline, deny sends cancel and --session is refu
   assert.deepEqual(f.fakeState().lastApprovalResponse, { decision: "cancel" });
   f.stop();
 });
+
+test("deny never turns into an approval when Codex offers only affirmative decisions", async () => {
+  const f = fixture("needs-approval-affirmative");
+  const jobId = launch(f);
+  await waitFor(() => pending(f, jobId));
+
+  const denied = f.cc("deny", jobId);
+  assert.notEqual(denied.status, 0);
+  assert.match(denied.stderr, /no way to decline/i);
+  assert.equal(f.fakeState().lastApprovalResponse, undefined, "nothing was sent to Codex");
+  assert.ok(pending(f, jobId), "the request is still waiting");
+  f.cc("cancel", jobId);
+  f.stop();
+});
+
+test("a timeout with only affirmative decisions errors the request instead of approving it", async () => {
+  const f = fixture("needs-approval-affirmative", { CODEX_COMPANION_APPROVAL_TIMEOUT_MS: "700" });
+  launch(f);
+  await waitFor(() => f.fakeState().lastApprovalResponse, 20000);
+  const response = f.fakeState().lastApprovalResponse;
+  assert.equal(response.decision, undefined, "no decision was granted");
+  assert.match(response.error.message, /no way to decline/i);
+  f.stop();
+});

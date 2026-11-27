@@ -27,6 +27,7 @@ import {
   APPROVAL_METHODS,
   DEFAULT_APPROVAL_TIMEOUT_MS,
   listPendingApprovals,
+  NO_WAY_TO_DECLINE,
   recordApprovalRequest,
   submitApprovalDecision,
   waitForApprovalDecision
@@ -161,6 +162,13 @@ function createApprovalHandler({ workspaceRoot, jobId, onProgress }) {
     upsertJob(workspaceRoot, { id: jobId, phase: "awaiting-approval" });
 
     const outcome = await waitForApprovalDecision(workspaceRoot, jobId, request, { timeoutMs });
+    if (outcome.decision === null) {
+      // Timed out and Codex offered nothing negative: fail the request rather
+      // than answer with a decision that grants it.
+      appendLogLine(logFile, `No answer within ${Math.round(timeoutMs / 1000)}s and no way to decline; failing ${request.kind}: ${request.summary}`);
+      upsertJob(workspaceRoot, { id: jobId, phase: "running" });
+      throw new Error(NO_WAY_TO_DECLINE);
+    }
 
     const verdict = /^(accept|acceptForSession)$/.test(outcome.decision) ? "approved" : "denied";
     appendLogLine(
@@ -1159,7 +1167,7 @@ async function handleCancel(argv) {
     terminalsCleaned: Boolean(interrupt.terminalsCleaned)
   };
 
-  outputCommandResult(payload, renderCancelReport(nextJob), options.json);
+  outputCommandResult(payload, renderCancelReport(nextJob, payload), options.json);
 }
 
 const MIN_JOB_PREFIX = 8;

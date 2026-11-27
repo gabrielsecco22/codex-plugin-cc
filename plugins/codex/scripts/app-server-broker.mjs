@@ -36,8 +36,16 @@ function send(socket, message) {
 
 // Requests that act on a turn another client is streaming, so they must get
 // through while the broker is otherwise busy with it.
+const OUT_OF_BAND_METHODS = new Set([
+  "turn/interrupt",
+  "turn/steer",
+  // Cancel interrupts the turn and then cleans its terminals; the second call
+  // arrives while the interrupted stream may still be open.
+  "thread/backgroundTerminals/clean"
+]);
+
 function isInterruptRequest(message) {
-  return message?.method === "turn/interrupt" || message?.method === "turn/steer";
+  return OUT_OF_BAND_METHODS.has(message?.method);
 }
 
 function writePidFile(pidFile) {
