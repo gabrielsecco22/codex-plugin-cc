@@ -1015,7 +1015,8 @@ async function handleCancel(argv) {
     status: "cancelled",
     title: job.title,
     turnInterruptAttempted: interrupt.attempted,
-    turnInterrupted: interrupt.interrupted
+    turnInterrupted: interrupt.interrupted,
+    terminalsCleaned: Boolean(interrupt.terminalsCleaned)
   };
 
   outputCommandResult(payload, renderCancelReport(nextJob), options.json);

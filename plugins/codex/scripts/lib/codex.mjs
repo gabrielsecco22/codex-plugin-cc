@@ -981,9 +981,19 @@ export async function interruptAppServerTurn(cwd, { threadId, turnId }) {
   try {
     client = await CodexAppServerClient.connect(cwd, { reuseExistingBroker: true });
     await client.request("turn/interrupt", { threadId, turnId });
+    // The interrupt ends the turn but not the shell command it started, which
+    // keeps running as a background terminal until the thread cleans it up.
+    let terminalsCleaned = false;
+    try {
+      await client.request("thread/backgroundTerminals/clean", { threadId });
+      terminalsCleaned = true;
+    } catch {
+      // Older Codex builds do not have the method; the interrupt still stands.
+    }
     return {
       attempted: true,
       interrupted: true,
+      terminalsCleaned,
       transport: client.transport,
       detail: `Interrupted ${turnId} on ${threadId}.`
     };

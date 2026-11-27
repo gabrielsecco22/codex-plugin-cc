@@ -29,9 +29,17 @@ const DEFAULT_CLIENT_INFO = {
   version: PLUGIN_MANIFEST.version ?? "0.0.0"
 };
 
+/**
+ * `thread/backgroundTerminals/*` is experimental in the app-server protocol and
+ * is refused unless the client opts in at `initialize`. Cancelling a turn needs
+ * it: `turn/interrupt` alone leaves the shell command running as a background
+ * terminal. Set CODEX_COMPANION_EXPERIMENTAL_API=0 to opt out.
+ */
+const EXPERIMENTAL_API = process.env.CODEX_COMPANION_EXPERIMENTAL_API !== "0";
+
 /** @type {InitializeCapabilities} */
 const DEFAULT_CAPABILITIES = {
-  experimentalApi: false,
+  experimentalApi: EXPERIMENTAL_API,
   requestAttestation: false,
   optOutNotificationMethods: [
     "item/agentMessage/delta",

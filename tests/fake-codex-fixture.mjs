@@ -612,6 +612,18 @@ rl.on("line", (line) => {
 	        break;
 	      }
 
+	      case "thread/backgroundTerminals/clean": {
+	        // Experimental in the real protocol: refused unless the client opted in at initialize.
+	        if (!state.capabilities || state.capabilities.experimentalApi !== true) {
+	          send({ id: message.id, error: { code: -32600, message: "thread/backgroundTerminals/clean requires experimentalApi capability" } });
+	          break;
+	        }
+	        state.lastTerminalsClean = { threadId: message.params.threadId };
+	        saveState(state);
+	        send({ id: message.id, result: {} });
+	        break;
+	      }
+
 	      case "turn/interrupt": {
 	        state.lastInterrupt = {
 	          threadId: message.params.threadId,
