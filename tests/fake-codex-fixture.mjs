@@ -172,6 +172,18 @@ function emitTurnCompleted(threadId, turnId, item) {
       send({ method: "item/completed", params: { threadId, turnId, item: entry.completed } });
     }
   }
+  send({
+    method: "thread/tokenUsage/updated",
+    params: {
+      threadId,
+      turnId,
+      tokenUsage: {
+        last: { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 1250 },
+        total: { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 1250 },
+        modelContextWindow: 200000
+      }
+    }
+  });
   send({ method: "turn/completed", params: { threadId, turn: buildTurn(turnId, "completed") } });
 }
 
@@ -465,6 +477,9 @@ rl.on("line", (line) => {
           // Simulate the app-server dying mid-turn, without answering.
           process.exit(137);
         }
+        if (BEHAVIOR === "model-unsupported") {
+          throw new Error("The 'gpt-6.1-terra' model is not supported when using Codex with a ChatGPT account.");
+        }
 	        const thread = ensureThread(state, message.params.threadId);
 	        const prompt = (message.params.input || [])
           .filter((item) => item.type === "text")
@@ -615,6 +630,34 @@ rl.on("line", (line) => {
         }
 
         const items = [
+          ...(BEHAVIOR === "command-fails"
+            ? [
+                {
+                  completed: {
+                    type: "commandExecution",
+                    id: "cmd_" + turnId,
+                    command: "npm test",
+                    cwd: thread.cwd,
+                    status: "completed",
+                    exitCode: 3,
+                    aggregatedOutput: "1 failing",
+                    durationMs: 1200
+                  }
+                },
+                {
+                  completed: {
+                    type: "commandExecution",
+                    id: "cmd2_" + turnId,
+                    command: "git status",
+                    cwd: thread.cwd,
+                    status: "completed",
+                    exitCode: 0,
+                    aggregatedOutput: "",
+                    durationMs: 20
+                  }
+                }
+              ]
+            : []),
           ...(BEHAVIOR === "with-reasoning"
             ? [
                 {

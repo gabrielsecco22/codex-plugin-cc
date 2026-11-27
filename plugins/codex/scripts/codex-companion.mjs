@@ -30,6 +30,7 @@ import {
   submitApprovalDecision,
   waitForApprovalDecision
 } from "./lib/approvals.mjs";
+import { withHint } from "./lib/errors.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
 import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
 import { binaryAvailable, terminateProcessTree } from "./lib/process.mjs";
@@ -582,7 +583,7 @@ async function executeTaskRun(request) {
   });
 
   const rawOutput = typeof result.finalMessage === "string" ? result.finalMessage : "";
-  const failureMessage = result.error?.message ?? result.stderr ?? "";
+  const failureMessage = withHint(result.error?.message ?? result.stderr ?? "");
   const rendered = renderTaskResult(
     {
       rawOutput,
@@ -595,18 +596,25 @@ async function executeTaskRun(request) {
       write: Boolean(request.write)
     }
   );
+  const failedCommands = (result.commands ?? [])
+    .filter((entry) => entry.exitCode != null && entry.exitCode !== 0)
+    .map(({ command, exitCode }) => ({ command, exitCode }));
   const payload = {
     status: result.status,
     threadId: result.threadId,
     rawOutput,
     touchedFiles: result.touchedFiles,
-    reasoningSummary: result.reasoningSummary
+    reasoningSummary: result.reasoningSummary,
+    tokenUsage: result.tokenUsage ?? null,
+    commands: result.commands ?? [],
+    failedCommands
   };
 
   return {
     exitStatus: result.status,
     threadId: result.threadId,
     turnId: result.turnId,
+    tokenUsage: result.tokenUsage ?? null,
     payload,
     rendered,
     summary: firstMeaningfulLine(rawOutput, firstMeaningfulLine(failureMessage, `${taskMetadata.title} finished.`)),
@@ -1247,6 +1255,6 @@ async function main() {
 
 main().catch((error) => {
   const message = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`${message}\n`);
+  process.stderr.write(`${withHint(message)}\n`);
   process.exitCode = 1;
 });

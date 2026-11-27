@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import process from "node:process";
+import { withHint } from "./errors.mjs";
 import { appendPrivateFile, writePrivateFile } from "./fs.mjs";
 
 import { readJobFile, resolveJobFile, resolveJobLogFile, upsertJob, writeJobFile } from "./state.mjs";
@@ -164,6 +165,7 @@ export async function runTrackedJob(job, runner, options = {}) {
       pid: null,
       phase: completionStatus === "completed" ? "done" : "failed",
       completedAt,
+      tokenUsage: execution.tokenUsage ?? null,
       result: execution.payload,
       rendered: execution.rendered
     });
@@ -173,6 +175,7 @@ export async function runTrackedJob(job, runner, options = {}) {
       threadId: execution.threadId ?? null,
       turnId: execution.turnId ?? null,
       summary: execution.summary,
+      tokenUsage: execution.tokenUsage ?? null,
       phase: completionStatus === "completed" ? "done" : "failed",
       pid: null,
       completedAt
@@ -180,7 +183,7 @@ export async function runTrackedJob(job, runner, options = {}) {
     appendLogBlock(options.logFile ?? job.logFile ?? null, "Final output", execution.rendered);
     return execution;
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorMessage = withHint(error instanceof Error ? error.message : String(error));
     const existing = readStoredJobOrNull(job.workspaceRoot, job.id) ?? runningRecord;
     const completedAt = nowIso();
     writeJobFile(job.workspaceRoot, job.id, {

@@ -332,6 +332,7 @@ function createTurnCaptureState(threadId, options = {}) {
     messages: [],
     fileChanges: [],
     commandExecutions: [],
+    tokenUsage: null,
     onProgress: options.onProgress ?? null
   };
 }
@@ -532,6 +533,12 @@ function applyTurnNotification(state, message) {
       {
         const update = describeCompletedItem(state, message.params.item);
         emitProgress(state.onProgress, update?.message, update?.phase ?? null);
+      }
+      break;
+    case "thread/tokenUsage/updated":
+      // Only the main thread counts; subagent threads report their own usage.
+      if ((message.params.threadId ?? null) === state.threadId) {
+        state.tokenUsage = message.params.tokenUsage ?? null;
       }
       break;
     case "error":
@@ -759,6 +766,32 @@ async function startThread(client, cwd, options = {}) {
 
 async function resumeThread(client, threadId, cwd, options = {}) {
   return client.request("thread/resume", buildResumeParams(threadId, cwd, options));
+}
+
+function summarizeTokenUsage(usage) {
+  const total = usage?.total;
+  if (!total) {
+    return null;
+  }
+  return {
+    input: total.inputTokens ?? 0,
+    cachedInput: total.cachedInputTokens ?? 0,
+    output: total.outputTokens ?? 0,
+    reasoningOutput: total.reasoningOutputTokens ?? 0,
+    total: total.totalTokens ?? 0,
+    contextWindow: usage.modelContextWindow ?? null
+  };
+}
+
+const MAX_REPORTED_COMMANDS = 50;
+
+function summarizeCommands(items) {
+  return (items ?? []).slice(-MAX_REPORTED_COMMANDS).map((item) => ({
+    command: shorten(item.command ?? "", 200),
+    exitCode: item.exitCode ?? null,
+    status: item.status ?? null,
+    durationMs: item.durationMs ?? null
+  }));
 }
 
 function buildResultStatus(turnState) {
@@ -1187,7 +1220,9 @@ export async function runAppServerTurn(cwd, options = {}) {
       stderr: cleanCodexStderr(client.stderr),
       fileChanges: turnState.fileChanges,
       touchedFiles: collectTouchedFiles(turnState.fileChanges),
-      commandExecutions: turnState.commandExecutions
+      commandExecutions: turnState.commandExecutions,
+      tokenUsage: summarizeTokenUsage(turnState.tokenUsage),
+      commands: summarizeCommands(turnState.commandExecutions)
     };
   });
 }
