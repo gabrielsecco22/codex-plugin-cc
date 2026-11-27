@@ -266,8 +266,46 @@ if (args[0] === "--version") {
   process.exit(0);
 }
 if (args[0] === "app-server" && args[1] === "--help") {
+  if (BEHAVIOR === "exec-only") {
+    console.error("error: unrecognized subcommand 'app-server'");
+    process.exit(2);
+  }
   console.log("fake app-server help");
   process.exit(0);
+}
+if (args[0] === "exec" && args[1] === "--help") {
+  console.log("fake exec help");
+  process.exit(0);
+}
+if (args[0] === "exec") {
+  // Minimal 'codex exec --json': prompt on stdin, JSONL events on stdout.
+  let input = "";
+  process.stdin.on("data", (chunk) => {
+    input += chunk;
+  });
+  process.stdin.on("end", () => {
+    const state = loadState();
+    const resume = args[1] === "resume";
+    const threadId = resume ? args[2] : "exec-thread-" + ((state.execRuns || 0) + 1);
+    state.execRuns = (state.execRuns || 0) + 1;
+    state.lastExec = { args, prompt: input.trim() };
+    saveState(state);
+    const out = (event) => console.log(JSON.stringify(event));
+    if (BEHAVIOR === "exec-fails") {
+      out({ type: "thread.started", thread_id: threadId });
+      out({ type: "error", message: "401 Unauthorized: Encountered invalidated oauth token" });
+      out({ type: "turn.failed", error: { message: "401 Unauthorized: Encountered invalidated oauth token" } });
+      process.exit(1);
+    }
+    out({ type: "thread.started", thread_id: threadId });
+    out({ type: "turn.started" });
+    out({ type: "item.completed", item: { id: "item_0", type: "command_execution", command: "ls", status: "completed", exit_code: 0, aggregated_output: "a\\n" } });
+    out({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "npm test", status: "completed", exit_code: 3, aggregated_output: "1 failing" } });
+    out({ type: "item.completed", item: { id: "item_2", type: "agent_message", text: "exec says: " + input.trim().split("\\n")[0] } });
+    out({ type: "turn.completed", usage: { input_tokens: 900, cached_input_tokens: 600, output_tokens: 40, reasoning_output_tokens: 5 } });
+    process.exit(0);
+  });
+  return;
 }
 if (args[0] === "login" && args[1] === "status") {
   if (BEHAVIOR === "logged-out" || BEHAVIOR === "refreshable-auth" || BEHAVIOR === "auth-run-fails" || BEHAVIOR === "provider-no-auth" || BEHAVIOR === "env-key-provider" || BEHAVIOR === "api-key-account-only") {

@@ -196,6 +196,17 @@ function appendReasoningSection(lines, reasoningSummary) {
   }
 }
 
+function renderRuntimeLine(compat) {
+  const version = compat.codexVersion ? ` (Codex ${compat.codexVersion})` : "";
+  const missing = Object.entries(compat.features ?? {})
+    .filter(([, on]) => !on)
+    .map(([name]) => name);
+  if (compat.mode === "exec") {
+    return `- runtime: exec fallback${version}; unavailable: ${missing.join(", ")}`;
+  }
+  return `- runtime: app-server${version}${missing.length ? `; unavailable: ${missing.join(", ")}` : ""}`;
+}
+
 export function renderSetupReport(report) {
   const lines = [
     "# Codex Setup",
@@ -207,6 +218,7 @@ export function renderSetupReport(report) {
     `- npm: ${report.npm.detail}`,
     `- codex: ${report.codex.detail}`,
     `- auth: ${report.auth.detail}`,
+    ...(report.compat?.mode ? [renderRuntimeLine(report.compat)] : []),
     `- session runtime: ${report.sessionRuntime.label}`,
     `- review gate: ${report.reviewGateEnabled ? "enabled" : "disabled"}`,
     ""
