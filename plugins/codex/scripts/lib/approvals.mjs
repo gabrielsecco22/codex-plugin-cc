@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { ensurePrivateDir, writePrivateFile } from "./fs.mjs";
+import { ensurePrivateDir, writePrivateFile, writePrivateFileOnce } from "./fs.mjs";
 import { resolveJobsDir } from "./state.mjs";
 
 export const APPROVAL_METHODS = new Set([
@@ -118,10 +118,16 @@ export function submitApprovalDecision(workspaceRoot, jobId, request, decision) 
   if (effective === null) {
     throw new Error(NO_WAY_TO_DECLINE);
   }
-  writePrivateFile(
+  // Exclusive creation makes the decision file the single point of arbitration:
+  // whoever creates it first (an answer or the timeout) decides, and every later
+  // attempt is told so instead of silently overwriting it.
+  const created = writePrivateFileOnce(
     approvalFile(workspaceRoot, jobId, request.requestId, "decision"),
     `${JSON.stringify({ decision: effective, decidedAt: new Date().toISOString() }, null, 2)}\n`
   );
+  if (!created) {
+    throw new Error(`Request #${request.requestId} was already answered.`);
+  }
   return effective;
 }
 
@@ -137,7 +143,16 @@ export async function waitForApprovalDecision(workspaceRoot, jobId, request, { t
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_INTERVAL_MS, Math.max(deadline - Date.now(), 1))));
   }
-  outcome ??= { decision: denyDecisionFor(request), timedOut: true };
+  if (!outcome) {
+    const decision = denyDecisionFor(request);
+    const claimed = writePrivateFileOnce(
+      decisionFile,
+      `${JSON.stringify({ decision, timedOut: true, decidedAt: new Date().toISOString() }, null, 2)}\n`
+    );
+    // An answer may have landed between the last poll and the deadline: it wins.
+    const stored = claimed ? null : readJson(decisionFile);
+    outcome = stored?.decision ? { decision: stored.decision, timedOut: false } : { decision, timedOut: true };
+  }
   writePrivateFile(
     approvalFile(workspaceRoot, jobId, request.requestId, "resolved"),
     `${JSON.stringify({ ...outcome, resolvedAt: new Date().toISOString() }, null, 2)}\n`

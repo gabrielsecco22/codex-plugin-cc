@@ -31,6 +31,19 @@ export function writePrivateFile(filePath, content) {
   }
 }
 
+/** Creates the file only if it does not exist yet; returns whether this call created it. */
+export function writePrivateFileOnce(filePath, content) {
+  try {
+    fs.writeFileSync(filePath, content, { encoding: "utf8", mode: PRIVATE_FILE_MODE, flag: "wx" });
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export function appendPrivateFile(filePath, content) {
   fs.appendFileSync(filePath, content, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
 }

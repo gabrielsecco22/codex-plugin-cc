@@ -140,3 +140,55 @@ test("a task whose app-server dies after the turn started fails fast instead of 
   const payload = JSON.parse(followUp.stdout);
   assert.deepEqual(payload.running ?? [], [], "no job is left running");
 });
+
+test("brokers started at the same moment end up as one shared broker", async () => {
+  const { workspace, env } = setup("review-ok");
+  Object.assign(process.env, env, { CODEX_COMPANION_BROKER_IDLE_MS: "20000" });
+  const { ensureBrokerSession } = await import("../plugins/codex/scripts/lib/broker-lifecycle.mjs");
+
+  const sessions = await Promise.all([1, 2, 3, 4].map(() => ensureBrokerSession(workspace)));
+  const endpoints = new Set(sessions.map((session) => session.endpoint));
+  assert.equal(endpoints.size, 1, `expected one broker, got ${endpoints.size}`);
+  assert.equal(loadBrokerSession(workspace).endpoint, [...endpoints][0]);
+
+  await sendBrokerShutdown([...endpoints][0]);
+  delete process.env.CODEX_COMPANION_BROKER_IDLE_MS;
+});
+
+test("a job remembers its broker, and cancel talks to that one", async () => {
+  const { initGitRepo, run } = await import("./helpers.mjs");
+  const { workspace, env } = setup("interruptible-slow-task");
+  Object.assign(process.env, env);
+  initGitRepo(workspace);
+  fs.writeFileSync(path.join(workspace, "README.md"), "hello\n");
+  run("git", ["add", "README.md"], { cwd: workspace });
+  run("git", ["commit", "-m", "init"], { cwd: workspace });
+  const SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "plugins", "codex", "scripts", "codex-companion.mjs");
+  const cc = (...args) => run("node", [SCRIPT, ...args], { cwd: workspace, env });
+
+  const jobId = JSON.parse(cc("task", "--background", "--json", "long build").stdout).jobId;
+  let job;
+  for (let i = 0; i < 100 && !job; i += 1) {
+    const candidate = JSON.parse(cc("status", jobId, "--json").stdout).job;
+    job = candidate.status === "running" && candidate.turnId && candidate.brokerEndpoint ? candidate : null;
+    if (!job) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  assert.ok(job, "the running job records the endpoint of the broker that owns it");
+  assert.equal(job.brokerEndpoint, loadBrokerSession(workspace).endpoint);
+
+  // Point the shared session file somewhere else: cancel must still reach the job's own broker.
+  const brokerJson = path.join(env.CLAUDE_PLUGIN_DATA, "state");
+  const stateDirs = fs.readdirSync(brokerJson);
+  for (const dir of stateDirs) {
+    const file = path.join(brokerJson, dir, "broker.json");
+    if (fs.existsSync(file)) {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.writeFileSync(file, JSON.stringify({ ...data, endpoint: data.endpoint + ".missing" }));
+    }
+  }
+  const cancelled = JSON.parse(cc("cancel", jobId, "--json").stdout);
+  assert.equal(cancelled.turnInterrupted, true, "interrupt reached the job's own broker");
+  assert.equal(cancelled.terminalsCleaned, true);
+});

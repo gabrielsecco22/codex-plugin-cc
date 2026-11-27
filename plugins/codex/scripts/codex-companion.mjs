@@ -605,6 +605,12 @@ async function executeTaskRun(request) {
     effort: request.effort,
     sandbox: request.sandbox ?? (request.write ? "workspace-write" : "read-only"),
     approvalPolicy: request.approvalPolicy ?? "never",
+    // Cancel and steer must reach the broker that owns this turn.
+    onClient: (client) => {
+      if (client.endpoint && request.jobId) {
+        upsertJob(workspaceRoot, { id: request.jobId, brokerEndpoint: client.endpoint });
+      }
+    },
     onServerRequest:
       (request.approvalPolicy ?? "never") === "never"
         ? undefined
@@ -1121,7 +1127,11 @@ async function handleCancel(argv) {
   const threadId = existing.threadId ?? job.threadId ?? null;
   const turnId = existing.turnId ?? job.turnId ?? null;
 
-  const interrupt = await interruptAppServerTurn(cwd, { threadId, turnId });
+  const interrupt = await interruptAppServerTurn(cwd, {
+    threadId,
+    turnId,
+    brokerEndpoint: existing.brokerEndpoint ?? job.brokerEndpoint ?? null
+  });
   if (interrupt.attempted) {
     appendLogLine(
       job.logFile,
@@ -1210,7 +1220,12 @@ async function handleSteer(argv) {
   const threadId = stored.threadId ?? job.threadId ?? null;
   const turnId = stored.turnId ?? job.turnId ?? null;
 
-  const outcome = await steerAppServerTurn(cwd, { threadId, turnId, message });
+  const outcome = await steerAppServerTurn(cwd, {
+    threadId,
+    turnId,
+    message,
+    brokerEndpoint: stored.brokerEndpoint ?? job.brokerEndpoint ?? null
+  });
   appendLogLine(job.logFile, `Steered: ${message}`);
   outputCommandResult(
     { jobId: job.id, steered: outcome.steered, message },

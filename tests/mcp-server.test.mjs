@@ -143,3 +143,16 @@ test("a prompt with shell metacharacters is passed as text and never executed", 
   assert.ok(!fs.existsSync(canary), "nothing was executed");
   s.stop();
 });
+
+test("JSON that is not a request object gets an Invalid Request error and the server survives", async () => {
+  for (const line of ["null", "42", '"text"', "[]", "true"]) {
+    const s = start();
+    const reply = new Promise((resolve) => {
+      readline.createInterface({ input: s.child.stdout }).once("line", (text) => resolve(JSON.parse(text)));
+    });
+    s.raw(`${line}\n`);
+    assert.equal((await reply).error.code, -32600, line);
+    assert.deepEqual((await s.call("ping", {})).result, {}, `still alive after ${line}`);
+    s.stop();
+  }
+});

@@ -135,7 +135,60 @@ async function isBrokerEndpointReady(endpoint) {
   }
 }
 
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 15_000;
+
+/**
+ * Serialises broker discovery and creation per workspace. Without it, jobs that
+ * start together each find no broker, each start one, and the last to save its
+ * session wins, leaving the others unreachable from cancel and steer.
+ */
+async function withBrokerLock(cwd, fn) {
+  const stateDir = resolveStateDir(cwd);
+  ensurePrivateDir(stateDir);
+  const lockDir = path.join(stateDir, "broker.lock");
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let held = false;
+  while (!held) {
+    try {
+      fs.mkdirSync(lockDir);
+      held = true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        throw error;
+      }
+      try {
+        if (Date.now() - fs.statSync(lockDir).mtimeMs > LOCK_STALE_MS) {
+          fs.rmdirSync(lockDir);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() > deadline) {
+        break; // Proceed unlocked rather than hang: a duplicate broker is the lesser harm.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    if (held) {
+      try {
+        fs.rmdirSync(lockDir);
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+}
+
 export async function ensureBrokerSession(cwd, options = {}) {
+  return withBrokerLock(cwd, () => ensureBrokerSessionLocked(cwd, options));
+}
+
+async function ensureBrokerSessionLocked(cwd, options = {}) {
   const existing = loadBrokerSession(cwd);
   const envKey = brokerEnvKey(options.env ?? process.env);
   const reachable = existing ? await isBrokerEndpointReady(existing.endpoint) : false;

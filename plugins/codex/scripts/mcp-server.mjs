@@ -284,6 +284,10 @@ lines.on("line", async (line) => {
     write({ id: null, error: { code: -32700, message: "Parse error" } });
     return;
   }
+  if (message === null || typeof message !== "object" || Array.isArray(message)) {
+    write({ id: null, error: { code: -32600, message: "Invalid Request" } });
+    return;
+  }
   if (message.id === undefined) {
     return; // Notifications (initialized, cancelled, ...) need no reply.
   }
