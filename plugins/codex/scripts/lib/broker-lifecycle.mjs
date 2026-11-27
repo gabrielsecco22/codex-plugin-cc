@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createBrokerEndpoint, parseBrokerEndpoint } from "./broker-endpoint.mjs";
 import { resolveStateDir } from "./state.mjs";
@@ -11,6 +12,18 @@ import { resolveStateDir } from "./state.mjs";
 export const PID_FILE_ENV = "CODEX_COMPANION_APP_SERVER_PID_FILE";
 export const LOG_FILE_ENV = "CODEX_COMPANION_APP_SERVER_LOG_FILE";
 const BROKER_STATE_FILE = "broker.json";
+
+/**
+ * What a running broker bakes in when it starts: the `codex` it resolves
+ * through PATH and the CODEX_HOME it reads credentials from. A broker started
+ * under different values would keep using them, so it must not be reused.
+ */
+export function brokerEnvKey(env = process.env) {
+  return createHash("sha256")
+    .update(`${env.PATH ?? ""}\n${env.CODEX_HOME ?? ""}`)
+    .digest("hex")
+    .slice(0, 16);
+}
 
 export function createBrokerSessionDir(prefix = "cxc-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -112,11 +125,16 @@ async function isBrokerEndpointReady(endpoint) {
 
 export async function ensureBrokerSession(cwd, options = {}) {
   const existing = loadBrokerSession(cwd);
-  if (existing && (await isBrokerEndpointReady(existing.endpoint))) {
+  const envKey = brokerEnvKey(options.env ?? process.env);
+  const reachable = existing ? await isBrokerEndpointReady(existing.endpoint) : false;
+  if (existing && reachable && (!existing.envKey || existing.envKey === envKey)) {
     return existing;
   }
 
-  if (existing) {
+  // A reachable broker with a different environment may be serving a running
+  // job, so leave it alone: it exits by itself once idle. Only a broker that
+  // cannot be reached is torn down.
+  if (existing && !reachable) {
     teardownBrokerSession({
       endpoint: existing.endpoint ?? null,
       pidFile: existing.pidFile ?? null,
@@ -164,7 +182,8 @@ export async function ensureBrokerSession(cwd, options = {}) {
     pidFile,
     logFile,
     sessionDir,
-    pid: child.pid ?? null
+    pid: child.pid ?? null,
+    envKey
   };
   saveBrokerSession(cwd, session);
   return session;

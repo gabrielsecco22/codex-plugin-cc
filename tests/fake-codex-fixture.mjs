@@ -437,6 +437,10 @@ rl.on("line", (line) => {
       }
 
 	      case "turn/start": {
+        if (BEHAVIOR === "crash-on-turn") {
+          // Simulate the app-server dying mid-turn, without answering.
+          process.exit(137);
+        }
 	        const thread = ensureThread(state, message.params.threadId);
 	        const prompt = (message.params.input || [])
           .filter((item) => item.type === "text")
@@ -653,6 +657,8 @@ export function buildEnv(binDir) {
   const sep = process.platform === "win32" ? ";" : ":";
   return {
     ...process.env,
-    PATH: `${binDir}${sep}${process.env.PATH}`
+    PATH: `${binDir}${sep}${process.env.PATH}`,
+    // Brokers are detached; without this the suite leaves one running per test.
+    CODEX_COMPANION_BROKER_IDLE_MS: process.env.CODEX_COMPANION_BROKER_IDLE_MS ?? "15000"
   };
 }

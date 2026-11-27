@@ -9,6 +9,7 @@ import { parseArgs } from "./lib/args.mjs";
 import { BROKER_BUSY_RPC_CODE, CodexAppServerClient } from "./lib/app-server.mjs";
 import { parseBrokerEndpoint } from "./lib/broker-endpoint.mjs";
 
+const DEFAULT_BROKER_IDLE_MS = 30 * 60 * 1000;
 const STREAMING_METHODS = new Set(["turn/start", "review/start", "thread/compact/start"]);
 
 function buildStreamThreadIds(method, params, result) {
@@ -242,6 +243,36 @@ async function main() {
     await shutdown(server);
     process.exit(0);
   });
+
+  // A broker whose app-server is gone can only answer with errors, and
+  // ensureBrokerSession would keep handing it out. Leave so the next caller
+  // starts a fresh one.
+  appClient.exitPromise.then(async () => {
+    await shutdown(server).catch(() => {});
+    process.exit(1);
+  });
+
+  // The broker is detached from Claude Code, so nothing ends it if the
+  // SessionEnd hook never runs. Exit after a quiet period with no clients.
+  const idleMs = Number(process.env.CODEX_COMPANION_BROKER_IDLE_MS ?? DEFAULT_BROKER_IDLE_MS);
+  if (Number.isFinite(idleMs) && idleMs > 0) {
+    let lastActivity = Date.now();
+    server.on("connection", () => {
+      lastActivity = Date.now();
+    });
+    const idleTimer = setInterval(async () => {
+      if (sockets.size > 0 || activeRequestSocket || activeStreamSocket) {
+        lastActivity = Date.now();
+        return;
+      }
+      if (Date.now() - lastActivity >= idleMs) {
+        clearInterval(idleTimer);
+        await shutdown(server).catch(() => {});
+        process.exit(0);
+      }
+    }, Math.min(Math.max(Math.floor(idleMs / 4), 50), 60_000));
+    idleTimer.unref();
+  }
 
   server.listen(listenTarget.path);
 }

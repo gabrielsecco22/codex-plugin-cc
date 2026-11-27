@@ -87,13 +87,23 @@ class AppServerClientBase {
     if (this.closed) {
       throw new Error("codex app-server client is closed.");
     }
+    if (this.exitResolved) {
+      // The connection is already gone: nothing will ever answer, so fail now
+      // instead of leaving the caller waiting on a promise that cannot settle.
+      return Promise.reject(this.exitError ?? new Error("codex app-server connection closed."));
+    }
 
     const id = this.nextId;
     this.nextId += 1;
 
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method });
-      this.sendMessage({ id, method, params });
+      try {
+        this.sendMessage({ id, method, params });
+      } catch (error) {
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
@@ -201,6 +211,10 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
     this.proc.stderr.on("data", (chunk) => {
       this.stderr += chunk;
     });
+
+    // A write to a dead child raises EPIPE asynchronously; the exit handler
+    // already reports the failure, so keep it from becoming an uncaught error.
+    this.proc.stdin.on("error", () => {});
 
     this.proc.on("error", (error) => {
       this.handleExit(error);
