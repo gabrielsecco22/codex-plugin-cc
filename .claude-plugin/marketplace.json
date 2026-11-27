@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Hybrid fork of the official Codex plugin for Claude Code: robust jobs, approvals, steering, fork, token reporting, exec fallback and an MCP server.",
-    "version": "1.1.0"
+    "version": "1.1.1"
   },
   "plugins": [
     {
       "name": "codex",
       "description": "Use Codex from Claude Code to review code or delegate tasks, with approvals, steering, forking and sturdier background jobs.",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "author": {
         "name": "OpenAI (original); Gabriel Secco (fork)"
       },

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+
+- Several background jobs finishing at the same time no longer lose a status update. The job index is updated under a lock shared by all processes and replaced atomically, so a finished job can no longer stay `queued` forever and a reader can no longer see a half-written file. (Found by running six concurrent jobs: one of them stayed `queued` although its log showed it had completed.)
+
 ## 1.1.0 (hybrid fork)
 
 Fork of 1.0.6 from openai/codex-plugin-cc.
