@@ -1028,7 +1028,7 @@ export async function getCodexAuthStatus(cwd, options = {}) {
   }
 }
 
-export async function interruptAppServerTurn(cwd, { threadId, turnId }) {
+export async function interruptAppServerTurn(cwd, { threadId, turnId, brokerEndpoint = null }) {
   if (!threadId || !turnId) {
     return {
       attempted: false,
@@ -1050,7 +1050,8 @@ export async function interruptAppServerTurn(cwd, { threadId, turnId }) {
 
   let client = null;
   try {
-    client = await CodexAppServerClient.connect(cwd, { reuseExistingBroker: true });
+    // The broker that owns the turn, not whichever one the session file names now.
+    client = await CodexAppServerClient.connect(cwd, { reuseExistingBroker: true, brokerEndpoint });
     await client.request("turn/interrupt", { threadId, turnId });
     // The interrupt ends the turn but not the shell command it started, which
     // keeps running as a background terminal until the thread cleans it up.
@@ -1080,7 +1081,7 @@ export async function interruptAppServerTurn(cwd, { threadId, turnId }) {
   }
 }
 
-export async function steerAppServerTurn(cwd, { threadId, turnId, message }) {
+export async function steerAppServerTurn(cwd, { threadId, turnId, message, brokerEndpoint = null }) {
   if (!threadId || !turnId) {
     throw new Error("The job has no running turn to steer yet. Try again in a moment.");
   }
@@ -1090,7 +1091,7 @@ export async function steerAppServerTurn(cwd, { threadId, turnId, message }) {
   }
   let client = null;
   try {
-    client = await CodexAppServerClient.connect(cwd, { reuseExistingBroker: true });
+    client = await CodexAppServerClient.connect(cwd, { reuseExistingBroker: true, brokerEndpoint });
     await client.request("turn/steer", {
       threadId,
       expectedTurnId: turnId,
@@ -1209,6 +1210,7 @@ export async function runAppServerTurn(cwd, options = {}) {
 
   return withAppServer(cwd, async (client) => {
     let threadId;
+    options.onClient?.(client);
 
     if (options.forkThreadId) {
       emitProgress(options.onProgress, `Forking thread ${options.forkThreadId}.`, "starting");
