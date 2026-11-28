@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- `/codex:orchestrate`: Claude plans and runs several Codex jobs of different sizes, efforts and shapes (`survey`, `pipeline`, `partition`, `tournament`, `debate`, `ladder`), with writers isolated in git worktrees, a confirmed plan, its own verification of every result, and a confirmed merge. Backed by the internal `codex-orchestration` skill.
+- `--effort` for `/codex:review` and `/codex:adversarial-review`, forwarded as `model_reasoning_effort` on the review thread.
+
+### Fixed
+
+- The test suite no longer reads `CLAUDE_PLUGIN_DATA` and `CODEX_COMPANION_SESSION_ID` inherited from an enclosing Claude Code session with this plugin installed (it made four tests fail there).
+
 ## 1.1.1
 
 ### Fixed

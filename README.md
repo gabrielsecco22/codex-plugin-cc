@@ -16,6 +16,7 @@ to it.**
 - `/codex:rescue`, `/codex:transfer`, `/codex:status`, `/codex:result`, and `/codex:cancel` to delegate work, hand off sessions, and manage background jobs
 - `/codex:approve`, `/codex:deny` and `/codex:approvals` to answer the prompts of a background job
 - `/codex:steer` to redirect a running job, and `task --fork` to branch from an earlier thread
+- `/codex:orchestrate` to have Claude plan and run several Codex jobs of different sizes and efforts (parallel scouts, worktree writers, reviewers, escalation)
 - a dependency-free MCP server (`scripts/mcp-server.mjs`) so non-Claude-Code clients can use the same commands
 
 ### What changed from the official plugin
@@ -265,6 +266,31 @@ Sends new instructions to the turn a background job is running:
 ```bash
 /codex:steer task-abc123 also keep the public API stable
 ```
+
+### `/codex:orchestrate`
+
+Claude acts as the orchestrator: it reads the repository, splits the goal into a few Codex jobs, sizes each one (read-only scout at `low`, writer at `medium`, deep or reviewer at `high`), shows you the plan, runs it wave by wave, checks the results itself and reports. Codex jobs are workers; Claude decides the plan and what counts as done.
+
+```bash
+/codex:orchestrate audit the auth module for session bugs
+/codex:orchestrate --workflow tournament --max-parallel 3 implement slugify so check.py passes
+/codex:orchestrate --dry-run --workflow partition migrate the handlers to the new client
+```
+
+Workflows (`--workflow auto` picks the cheapest that fits):
+
+| Workflow | Shape |
+|---|---|
+| `survey` | several read-only scouts in parallel over different parts of the code |
+| `pipeline` | plan, implement in a worktree, review the diff, fix what was confirmed |
+| `partition` | parallel writers on disjoint parts, merged and checked together |
+| `tournament` | 2-3 competing implementations in separate worktrees; Claude picks the winner by running the check |
+| `debate` | an implementation plus an independent adversarial review and a break-it scout |
+| `ladder` | start at `low`; on failure fork the job at a higher effort, up to `xhigh` |
+
+`--max-parallel <n>` caps simultaneous jobs (default 4, at most 6), `--dry-run` prints the plan and stops, `--yes` skips the plan confirmation. Merging, cleanup and every Codex approval request always ask you; nothing is pushed.
+
+Jobs that write run in their own `git worktree`, started from `HEAD`. Job state is kept per git root, so the orchestrator keeps a ledger of job id and directory and passes `--cwd` to `status`, `result`, `steer` and `cancel`. If you inspect those jobs by hand, do the same: `/codex:status` in the main repository does not list jobs started in a worktree.
 
 ### Sandbox and forking
 

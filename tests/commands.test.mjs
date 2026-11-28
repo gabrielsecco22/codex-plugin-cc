@@ -49,7 +49,7 @@ test("adversarial review command uses AskUserQuestion and background Bash while 
   assert.match(source, /```bash/);
   assert.match(source, /```typescript/);
   assert.match(source, /adversarial-review "\$ARGUMENTS"/);
-  assert.match(source, /\[--scope auto\|working-tree\|branch\] \[focus \.\.\.\]/);
+  assert.match(source, /\[--scope auto\|working-tree\|branch\] \[--model <model\|spark>\] \[--effort <[^>]+>\] \[focus \.\.\.\]/);
   assert.match(source, /run_in_background:\s*true/);
   assert.match(source, /command:\s*`node "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/codex-companion\.mjs" adversarial-review "\$ARGUMENTS"`/);
   assert.match(source, /description:\s*"Codex adversarial review"/);
@@ -78,6 +78,7 @@ test("continue is not exposed as a user-facing command", () => {
     "approve.md",
     "cancel.md",
     "deny.md",
+    "orchestrate.md",
     "rescue.md",
     "result.md",
     "review.md",
@@ -234,4 +235,47 @@ test("approve, deny and approvals run the companion without model invocation", (
     assert.match(source, /disable-model-invocation: true/);
     assert.match(source, new RegExp(`codex-companion\\.mjs" ${name} `));
   }
+});
+
+test("orchestrate runs Claude as the orchestrator with guarded, user-confirmed steps", () => {
+  const source = read("commands/orchestrate.md");
+  assert.match(source, /disable-model-invocation: true/);
+  assert.match(source, /`codex-orchestration` skill/);
+  assert.match(source, /AskUserQuestion/);
+  assert.match(source, /--dry-run/);
+  assert.match(source, /Never push/i);
+  assert.match(source, /Never approve a Codex approval request on your own/i);
+  assert.match(source, /cancel every job in the ledger/i);
+  assert.match(source, /Do not return Codex output verbatim|do not return Codex output verbatim/i);
+  const tools = source.match(/^allowed-tools: (.*)$/m)[1];
+  assert.doesNotMatch(tools, /\bWrite\b|\bEdit\b/);
+  assert.doesNotMatch(tools, /Bash\((?!node:|git:|rmdir:)/);
+});
+
+test("every orchestrate workflow has a playbook in the orchestration skill", () => {
+  const command = read("commands/orchestrate.md");
+  const skill = read("skills/codex-orchestration/SKILL.md");
+  const hint = command.match(/--workflow ([a-z|]+)/)[1].split("|").filter((name) => name !== "auto");
+  assert.deepEqual(hint.sort(), ["debate", "ladder", "partition", "pipeline", "survey", "tournament"]);
+  for (const name of hint) {
+    assert.match(skill, new RegExp(`^### ${name} `, "m"), `missing playbook for ${name}`);
+  }
+});
+
+test("the orchestration skill only uses companion subcommands, flags and efforts that exist", () => {
+  const skill = read("skills/codex-orchestration/SKILL.md");
+  const script = fs.readFileSync(path.join(PLUGIN_ROOT, "scripts", "codex-companion.mjs"), "utf8");
+  const subcommands = new Set([...skill.matchAll(/\bCC ([a-z-]+)/g)].map((match) => match[1]));
+  for (const name of subcommands) {
+    assert.match(script, new RegExp(`case "${name}":`), `unknown companion subcommand: ${name}`);
+  }
+  for (const flag of ["--background", "--sandbox", "--effort", "--model", "--approval", "--fork", "--cwd", "--wait", "--timeout-ms"]) {
+    assert.ok(script.includes(`"${flag.slice(2)}"`) || script.includes(flag), `flag not supported by the companion: ${flag}`);
+  }
+  const efforts = [...skill.matchAll(/--effort ([a-z]+)/g)].map((match) => match[1]).filter((value) => !["E"].includes(value));
+  for (const effort of efforts) {
+    assert.match(script, new RegExp(`"${effort}"`), `unknown effort: ${effort}`);
+  }
+  assert.doesNotMatch(skill, /danger-full-access[^.\n]*(use|run|launch)\b/i);
+  assert.doesNotMatch(skill, /\$\(date|\$\(git rev-parse/);
 });

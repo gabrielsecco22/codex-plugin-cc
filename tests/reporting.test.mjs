@@ -66,3 +66,29 @@ test("a task with no failing command does not mention failures", () => {
   assert.deepEqual(payload.failedCommands, []);
   assert.doesNotMatch(cc("result").stdout, /Failed commands/);
 });
+
+test("review forwards --effort to the review thread and rejects unknown values", () => {
+  const repo = makeTempDir();
+  const binDir = makeTempDir();
+  installFakeCodex(binDir, "review-ok");
+  initGitRepo(repo);
+  fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
+  run("git", ["add", "README.md"], { cwd: repo });
+  run("git", ["commit", "-m", "init"], { cwd: repo });
+  fs.writeFileSync(path.join(repo, "README.md"), "hello world\n");
+  const env = { ...buildEnv(binDir), CLAUDE_PLUGIN_DATA: makeTempDir("plugin-data-") };
+  const statePath = path.join(binDir, "fake-codex-state.json");
+  const lastThreadStart = () => JSON.parse(fs.readFileSync(statePath, "utf8")).lastThreadStart;
+
+  const plain = run("node", [SCRIPT, "review", "--wait"], { cwd: repo, env });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(lastThreadStart().config, undefined);
+
+  const medium = run("node", [SCRIPT, "review", "--wait", "--effort", "medium"], { cwd: repo, env });
+  assert.equal(medium.status, 0, medium.stderr);
+  assert.deepEqual(lastThreadStart().config, { model_reasoning_effort: "medium" });
+
+  const invalid = run("node", [SCRIPT, "review", "--wait", "--effort", "ultra"], { cwd: repo, env });
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /Unsupported reasoning effort "ultra"/);
+});
